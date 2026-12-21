@@ -459,7 +459,15 @@ jobs:
           set -euo pipefail
           # The exact pinned artifact has 7-day retention. Report an expired
           # artifact honestly, rather than silently using a different build.
-          expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/13989353189 --jq '.expired')"
+          if ! expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/13989353189 --jq '.expired' 2>/tmp/m8-unified-owner-artifact-api.err)"; then
+            if grep -Fq 'HTTP 404' /tmp/m8-unified-owner-artifact-api.err; then
+              echo 'M8_UNIFIED_OWNER_ARTIFACT_PREFLIGHT_SKIPPED_EXPIRED_OR_REMOVED=true'
+              echo 'M8_UNIFIED_OWNER_DEVICE_EXECUTED=false'
+              exit 0
+            fi
+            cat /tmp/m8-unified-owner-artifact-api.err >&2
+            exit 1
+          fi
           if [[ "$expired" == "true" ]]; then
             echo 'M8_UNIFIED_OWNER_ARTIFACT_PREFLIGHT_SKIPPED_EXPIRED=true'
             echo 'M8_UNIFIED_OWNER_DEVICE_EXECUTED=false'

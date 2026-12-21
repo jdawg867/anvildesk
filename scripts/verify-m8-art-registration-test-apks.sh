@@ -16,9 +16,24 @@ EXPECTED_SHA="$2"
 for cmd in gh unzip readelf mktemp find grep; do
   command -v "$cmd" >/dev/null || { echo "STOP: missing $cmd" >&2; exit 1; }
 done
-: "${ANDROID_HOME:?Android SDK required for aapt}"
-AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
-[[ -x "$AAPT" ]] || { echo 'STOP: pinned aapt missing' >&2; exit 1; }
+# SDK path may be unset on Ubuntu even when build-tools are installed.
+# Probe only known SDK locations; do not download/install anything.
+AAPT=''
+for SDK_ROOT in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
+  "$HOME/Android/Sdk" "$HOME/Android/sdk" "$HOME/android-sdk" \
+  /opt/android-sdk /usr/local/lib/android/sdk /usr/lib/android-sdk; do
+  [[ -n "$SDK_ROOT" ]] || continue
+  if [[ -x "$SDK_ROOT/build-tools/36.0.0/aapt" ]]; then
+    AAPT="$SDK_ROOT/build-tools/36.0.0/aapt"
+    break
+  fi
+done
+if [[ -z "$AAPT" ]]; then
+  echo 'STOP: Android SDK build-tools 36.0.0/aapt not found in known SDK directories' >&2
+  echo 'Set ANDROID_HOME to your existing Android SDK directory, or install build-tools;36.0.0' >&2
+  exit 1
+fi
+echo 'M8_ANDROID_AAPT_FOUND=PASS'
 meta="$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
   --jq '[.head_sha,.conclusion,.head_branch,.event,.workflow_id] | @tsv')"
 expected_pr="$(printf '%s\tsuccess\tfeature/android-x11-display-input\tpull_request\t420367785' "$EXPECTED_SHA")"

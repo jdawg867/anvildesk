@@ -21,8 +21,10 @@ AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
 [[ -x "$AAPT" ]] || { echo 'STOP: pinned aapt missing' >&2; exit 1; }
 meta="$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
   --jq '[.head_sha,.conclusion,.head_branch,.event,.workflow_id] | @tsv')"
-[[ "$meta" == "$(printf '%s\tsuccess\tfeature/android-x11-display-input\tpull_request\t420367785' "$EXPECTED_SHA")" ]] || {
-  echo 'STOP: CI run SHA/branch/conclusion/event mismatch' >&2
+expected_pr="$(printf '%s\tsuccess\tfeature/android-x11-display-input\tpull_request\t420367785' "$EXPECTED_SHA")"
+expected_dispatch="$(printf '%s\tsuccess\tfeature/android-x11-display-input\tworkflow_dispatch\t420367785' "$EXPECTED_SHA")"
+[[ "$meta" == "$expected_pr" || "$meta" == "$expected_dispatch" ]] || {
+  echo 'STOP: CI run SHA/branch/conclusion/event/workflow mismatch' >&2
   exit 1
 }
 artifact_info="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \

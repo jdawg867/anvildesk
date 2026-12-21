@@ -67,14 +67,20 @@ unzip -tqq "$TARGET"
 unzip -tqq "$TEST"
 [[ "$("$AAPT" dump badging "$TARGET" | grep -F "package: name='$TARGET_PACKAGE'" | wc -l)" -eq 1 ]] || exit 1
 [[ "$("$AAPT" dump badging "$TEST" | grep -F "package: name='$TEST_PACKAGE'" | wc -l)" -eq 1 ]] || exit 1
-if unzip -Z1 "$TARGET" | grep -Fq 'libm8-art-registration-diagnostic.so'; then
+# Avoid unzip | grep -q under pipefail: grep may exit before unzip finishes,
+# causing SIGPIPE (141) and a false "library missing" result.
+unzip -Z1 "$TARGET" > "$tmp/target-zip-entries.txt"
+unzip -Z1 "$TEST" > "$tmp/test-zip-entries.txt"
+if grep -Fq 'libm8-art-registration-diagnostic.so' "$tmp/target-zip-entries.txt"; then
   echo 'STOP: diagnostic library leaked into target APK' >&2
   exit 1
 fi
-unzip -Z1 "$TEST" | grep -Fxq "$LIB" || {
+if ! grep -Fxq "$LIB" "$tmp/test-zip-entries.txt"; then
   echo 'STOP: isolated ART library missing from instrumentation APK' >&2
+  echo 'Instrumentation APK native library entries:' >&2
+  grep -E '^lib/' "$tmp/test-zip-entries.txt" >&2 || true
   exit 1
-}
+fi
 "$AAPT" dump xmltree "$TEST" AndroidManifest.xml > "$tmp/manifest.txt"
 grep -Fq 'E: instrumentation' "$tmp/manifest.txt"
 grep -Fq 'android:name(0x01010003)="androidx.test.runner.AndroidJUnitRunner"' "$tmp/manifest.txt"

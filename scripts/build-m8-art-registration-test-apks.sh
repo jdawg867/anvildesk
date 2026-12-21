@@ -22,7 +22,7 @@ mkdir -p "$OUT"
 # C++ shared runtime absent from the isolated test APK.
 "$BIN/llvm-readelf" -d "$OUT/libm8-art-registration-diagnostic.so" \
   > /tmp/m8-art-registration-dynamic.txt
-if grep -Eq '\\(NEEDED\\).*libc\\+\\+_shared\\.so' /tmp/m8-art-registration-dynamic.txt; then
+if grep -Fq 'libc++_shared.so' /tmp/m8-art-registration-dynamic.txt; then
   echo 'STOP: ART diagnostic depends on unpackaged libc++_shared.so' >&2
   exit 1
 fi
@@ -55,7 +55,7 @@ unzip -p "$TEST" 'lib/arm64-v8a/libm8-art-registration-diagnostic.so' \
   > /tmp/m8-art-registration-packaged.so
 "$BIN/llvm-readelf" -d /tmp/m8-art-registration-packaged.so \
   > /tmp/m8-art-registration-packaged-dynamic.txt
-if grep -Eq '\\(NEEDED\\).*libc\\+\\+_shared\\.so' /tmp/m8-art-registration-packaged-dynamic.txt; then
+if grep -Fq 'libc++_shared.so' /tmp/m8-art-registration-packaged-dynamic.txt; then
   echo 'STOP: packaged ART diagnostic still depends on libc++_shared.so' >&2
   exit 1
 fi

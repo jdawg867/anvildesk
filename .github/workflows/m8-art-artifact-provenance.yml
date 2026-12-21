@@ -35,13 +35,13 @@ jobs:
             SDKMANAGER="$(command -v sdkmanager)"
           fi
           "$SDKMANAGER" --install 'build-tools;36.0.0'
-      - name: Verify previously successful ART APK artifact without device access
+      - name: Verify fresh manually-dispatched ART APK artifact without device access
         shell: bash
         run: |
           set -euo pipefail
           bash -n scripts/verify-m8-art-registration-test-apks.sh
           bash scripts/verify-m8-art-registration-test-apks.sh \
-            43915706427 e75d3d61877b7a9e7db65a2cab0303ef9f886da9 \
+            50904873359 6b078ff1d5d052458117755b5f7beeb4907fa83d \
             | tee /tmp/m8-art-read-only-verification.txt
           grep -Fx 'M8_ART_DIAGNOSTIC_ARTIFACT_PREFLIGHT=PASS' \
             /tmp/m8-art-read-only-verification.txt

@@ -883,6 +883,24 @@ jobs:
           grep -Fq '[[ "$model" == "SM-G766U" && "$abi" == "arm64-v8a" ]]' "$script"
           grep -Fq 'M8_COMPOSITE_JNI_ORIGINAL_APP_PATH_UNCHANGED=PASS' "$script"
           grep -Fq 'M8_NATIVE_LOAD_AUTHORIZED=false' "$script"
+          # The legacy fixed-pin artifact has finite retention. Preserve
+          # syntax/policy checks and skip only its inaccessible 404/expired
+          # payload; all other API errors remain failures.
+          if ! expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/14104411442 --jq '.expired' 2>/tmp/m8-legacy-samsung-artifact.err)"; then
+            if grep -Fq 'HTTP 404' /tmp/m8-legacy-samsung-artifact.err; then
+              echo 'M8_COMPOSITE_JNI_SAMSUNG_PINNED_PREFLIGHT_SKIPPED_EXPIRED_OR_REMOVED=true'
+              echo 'M8_COMPOSITE_JNI_DEVICE_EXECUTED=false'
+              exit 0
+            fi
+            cat /tmp/m8-legacy-samsung-artifact.err >&2
+            exit 1
+          fi
+          if [[ "$expired" == "true" ]]; then
+            echo 'M8_COMPOSITE_JNI_SAMSUNG_PINNED_PREFLIGHT_SKIPPED_EXPIRED=true'
+            echo 'M8_COMPOSITE_JNI_DEVICE_EXECUTED=false'
+            exit 0
+          fi
+          [[ "$expired" == "false" ]] || exit 1
           bash "$script" --verify-artifact \
             | tee /tmp/m8-composite-jni-samsung-preflight.txt
           grep -Fx 'M8_COMPOSITE_JNI_SAMSUNG_RUNNER_PREFLIGHT=PASS' /tmp/m8-composite-jni-samsung-preflight.txt

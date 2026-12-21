@@ -539,7 +539,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/14090591718 --jq '.expired')"
+          # Historical pinned artifacts may be deleted after retention; 404 is
+          # a reported skip, while other API failures remain hard failures.
+          if ! expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/14090591718 --jq '.expired' 2>/tmp/m8-composite-owner-artifact-api.err)"; then
+            if grep -Fq 'HTTP 404' /tmp/m8-composite-owner-artifact-api.err; then
+              echo 'M8_COMPOSITE_OWNER_PREFLIGHT_SKIPPED_EXPIRED_OR_REMOVED=true'
+              echo 'M8_COMPOSITE_OWNER_DEVICE_EXECUTED=false'
+              exit 0
+            fi
+            cat /tmp/m8-composite-owner-artifact-api.err >&2
+            exit 1
+          fi
           if [[ "$expired" == "true" ]]; then
             echo 'M8_COMPOSITE_OWNER_PREFLIGHT_SKIPPED_EXPIRED=true'
             echo 'M8_COMPOSITE_OWNER_DEVICE_EXECUTED=false'
@@ -890,7 +900,17 @@ jobs:
           grep -Fqx 'EXPECTED_SHA="e671a0711742980b5c6df283220660aa93b59d57"' scripts/verify-m8-composite-jni-test-apks.sh
           grep -Fqx 'ARTIFACT_ID="14104411442"' scripts/verify-m8-composite-jni-test-apks.sh
           grep -Fqx 'ARTIFACT_DIGEST="sha256:4ff87bd54ef619d4a9643b2deda5fc7f44e629c5adba96f21fd84f800b6c50c8"' scripts/verify-m8-composite-jni-test-apks.sh
-          expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/14104411442 --jq '.expired')"
+          # Historical pinned artifacts may be deleted after retention; 404 is
+          # a reported skip, while other API failures remain hard failures.
+          if ! expired="$(gh api repos/jdawg867/anvildesk/actions/artifacts/14104411442 --jq '.expired' 2>/tmp/m8-composite-jni-artifact-api.err)"; then
+            if grep -Fq 'HTTP 404' /tmp/m8-composite-jni-artifact-api.err; then
+              echo 'M8_COMPOSITE_JNI_PINNED_PREFLIGHT_SKIPPED_EXPIRED_OR_REMOVED=true'
+              echo 'M8_COMPOSITE_JNI_DEVICE_EXECUTED=false'
+              exit 0
+            fi
+            cat /tmp/m8-composite-jni-artifact-api.err >&2
+            exit 1
+          fi
           if [[ "$expired" == "true" ]]; then
             echo 'M8_COMPOSITE_JNI_PINNED_PREFLIGHT_SKIPPED_EXPIRED=true'
             echo 'M8_COMPOSITE_JNI_DEVICE_EXECUTED=false'

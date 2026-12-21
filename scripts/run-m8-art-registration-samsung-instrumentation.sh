@@ -76,7 +76,8 @@ gh run download "$RUN_ID" --repo "$REPO" \
 TARGET_APK="$(find "$tmp/apks" -type f -name app-debug.apk -print -quit)"
 TEST_APK="$(find "$tmp/apks" -type f -name app-debug-androidTest.apk -print -quit)"
 [[ -f "$TARGET_APK" && -f "$TEST_APK" ]] || { echo 'STOP: missing APK pair' >&2; exit 1; }
-unzip -Z1 "$TEST_APK" | grep -Fxq "$LIB"
+unzip -Z1 "$TEST_APK" > "$tmp/test-apk-entries.txt"
+grep -Fxq "$LIB" "$tmp/test-apk-entries.txt"
 "$AAPT" dump badging "$TARGET_APK" | grep -Fq "package: name='$TARGET'"
 "$AAPT" dump badging "$TEST_APK" | grep -Fq "package: name='$TEST'"
 installed_target=false installed_test=false

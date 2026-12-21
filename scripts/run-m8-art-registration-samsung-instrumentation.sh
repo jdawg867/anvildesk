@@ -7,12 +7,13 @@ TEST='io.github.jdawg867.anvildesk.m8artdiag.test'
 LIB='lib/arm64-v8a/libm8-art-registration-diagnostic.so'
 CLASS='io.github.jdawg867.anvildesk.m8.M8ArtRegistrationInstrumentedTest'
 RUNNER='androidx.test.runner.AndroidJUnitRunner'
-RUN_ID='' SHA='' SERIAL='' EXECUTE=false CHECK_DEVICE=false
-usage() { echo "Usage: bash $0 --run-id RUN_ID --sha FULL_SHA [--check-device --serial SERIAL | --run-on-device --serial SERIAL]"; }
+RUN_ID='' SHA='' VERIFIER_SHA='' SERIAL='' EXECUTE=false CHECK_DEVICE=false
+usage() { echo "Usage: bash $0 --run-id RUN_ID --sha BUILD_SHA [--verifier-sha VERIFIED_SOURCE_SHA] [--check-device --serial SERIAL | --run-on-device --serial SERIAL]"; }
 while (( $# )); do
   case "$1" in
     --run-id) RUN_ID="$2"; shift 2 ;;
     --sha) SHA="$2"; shift 2 ;;
+    --verifier-sha) VERIFIER_SHA="$2"; shift 2 ;;
     --serial) SERIAL="$2"; shift 2 ;;
     --run-on-device) EXECUTE=true; shift ;;
     --check-device) CHECK_DEVICE=true; shift ;;
@@ -20,6 +21,8 @@ while (( $# )); do
   esac
 done
 [[ "$RUN_ID" =~ ^[0-9]+$ && "$SHA" =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
+VERIFIER_SHA="${VERIFIER_SHA:-$SHA}"
+[[ "$VERIFIER_SHA" =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
 if [[ "$EXECUTE" == true && "$CHECK_DEVICE" == true ]]; then
   echo "STOP: choose read-only --check-device or explicit --run-on-device, not both" >&2
   exit 2
@@ -34,12 +37,20 @@ fi
 for tool in gh unzip readelf grep mktemp find base64; do
   command -v "$tool" >/dev/null || { echo "STOP: missing $tool" >&2; exit 1; }
 done
-: "${ANDROID_HOME:?Android SDK required}"
-AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
-[[ -x "$AAPT" ]] || { echo 'STOP: missing aapt 36' >&2; exit 1; }
+AAPT=''
+for SDK_ROOT in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
+  "$HOME/Android/Sdk" "$HOME/Android/sdk" "$HOME/android-sdk" \
+  /opt/android-sdk /usr/local/lib/android/sdk /usr/lib/android-sdk; do
+  [[ -n "$SDK_ROOT" ]] || continue
+  if [[ -x "$SDK_ROOT/build-tools/36.0.0/aapt" ]]; then
+    AAPT="$SDK_ROOT/build-tools/36.0.0/aapt"
+    break
+  fi
+done
+[[ -n "$AAPT" ]] || { echo 'STOP: existing aapt 36 not found' >&2; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-gh api "repos/$REPO/contents/scripts/verify-m8-art-registration-test-apks.sh?ref=$SHA" \
+gh api "repos/$REPO/contents/scripts/verify-m8-art-registration-test-apks.sh?ref=$VERIFIER_SHA" \
   --jq .content | base64 -d > "$tmp/verify.sh"
 bash "$tmp/verify.sh" "$RUN_ID" "$SHA" | tee "$tmp/preflight.log"
 grep -Fxq 'M8_ART_DIAGNOSTIC_ARTIFACT_PREFLIGHT=PASS' "$tmp/preflight.log"

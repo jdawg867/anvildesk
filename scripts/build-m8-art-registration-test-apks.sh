@@ -13,11 +13,20 @@ OUT="app/build/generated/m8-art-registration-diagnostic/androidTest/jniLibs/arm6
 mkdir -p "$OUT"
 "$BIN/aarch64-linux-android28-clang++" \
   -std=c++17 -shared -fPIC -O1 -Wall -Wextra -Werror \
-  -Wl,--no-undefined \
+  -static-libstdc++ -Wl,--no-undefined \
   scripts/m8-android-art-registration-probe.cpp \
   -o "$OUT/libm8-art-registration-diagnostic.so"
 "$BIN/llvm-readelf" -h "$OUT/libm8-art-registration-diagnostic.so" \
   | grep -Eq 'Machine:.*AArch64'
+# Fail the build if the standalone instrumentation library requires a
+# C++ shared runtime absent from the isolated test APK.
+"$BIN/llvm-readelf" -d "$OUT/libm8-art-registration-diagnostic.so" \
+  > /tmp/m8-art-registration-dynamic.txt
+if grep -Eq '\\(NEEDED\\).*libc\\+\\+_shared\\.so' /tmp/m8-art-registration-dynamic.txt; then
+  echo 'STOP: ART diagnostic depends on unpackaged libc++_shared.so' >&2
+  exit 1
+fi
+echo 'M8_ART_DIAGNOSTIC_STANDALONE_CPP_RUNTIME=PASS'
 "$BIN/llvm-readelf" -Ws "$OUT/libm8-art-registration-diagnostic.so" \
   > /tmp/m8-art-registration-exported-symbols.txt
 grep -Fq 'Java_io_github_jdawg867_anvildesk_m8_M8ArtRegistrationDiagnostic_runProbe' \
@@ -39,8 +48,18 @@ if unzip -Z1 "$TARGET" | grep -Fq 'libm8-art-registration-diagnostic.so'; then
   echo 'STOP: ART diagnostic native library leaked into target APK' >&2
   exit 1
 fi
-unzip -Z1 "$TEST" \
-  | grep -Fx 'lib/arm64-v8a/libm8-art-registration-diagnostic.so'
+unzip -Z1 "$TEST" > /tmp/m8-art-registration-test-entries.txt
+grep -Fxq 'lib/arm64-v8a/libm8-art-registration-diagnostic.so' \
+  /tmp/m8-art-registration-test-entries.txt
+unzip -p "$TEST" 'lib/arm64-v8a/libm8-art-registration-diagnostic.so' \
+  > /tmp/m8-art-registration-packaged.so
+"$BIN/llvm-readelf" -d /tmp/m8-art-registration-packaged.so \
+  > /tmp/m8-art-registration-packaged-dynamic.txt
+if grep -Eq '\\(NEEDED\\).*libc\\+\\+_shared\\.so' /tmp/m8-art-registration-packaged-dynamic.txt; then
+  echo 'STOP: packaged ART diagnostic still depends on libc++_shared.so' >&2
+  exit 1
+fi
+echo 'M8_ART_DIAGNOSTIC_PACKAGED_CPP_RUNTIME=PASS'
 AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
 test -x "$AAPT"
 "$AAPT" dump badging "$TARGET" \

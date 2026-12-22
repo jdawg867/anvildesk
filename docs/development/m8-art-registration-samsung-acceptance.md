@@ -86,3 +86,28 @@ physical-device observation; GitHub Actions alone did not execute the test.
 **Scope:** validates the isolated JNI registration failure/exception
 recovery, registration/invocation and deregistration behavior through ART.
 This is not acceptance of the complete Android X11 renderer/input system.
+
+## Three-cycle Samsung ART repeatability acceptance — 2026-12-21
+
+**Evidence source:** operator-supplied Samsung ADB terminal output;
+GitHub Actions produced the diagnostic APK pair but did not execute
+the physical-device test.
+
+- Build commit: `23c022e2a5a9cc855cb33c61aea66249bba31e60`.
+- Artifact build run: `50942753468`, artifact ID `17497982851`.
+- ZIP artifact SHA-256 digest:
+  `981aef7a69a538841864b0fdbad5a27c2d8cb4bab0bf237c19a16baff9e0fa4b`.
+- The isolated `M8ArtRegistrationInstrumentedTest` executes three
+  successive registration-failure/recovery/register/invoke/unregister
+  cycles. All three Java assertions completed inside the one
+  instrumentation test; Android reported `OK (1 test)`.
+- Device output: `M8_ART_DIAGNOSTIC_DEVICE_EXECUTED=true` and
+  `M8_ART_DIAGNOSTIC_INSTRUMENTATION=PASS`.
+- Independent terminal wrapper: `M8_PRODUCTION_APP_UNCHANGED=PASS`
+  and `M8_DIAGNOSTIC_CLEANUP=PASS`.
+- The test did not load the production Lorie library, authorize
+  production JNI/native loading, flash the device, or merge PR #21.
+
+**Limit:** This is proof of isolated ART JNI registration repeatability,
+not proof of production renderer lifecycle, Surface handling, or X11
+display/input functionality.

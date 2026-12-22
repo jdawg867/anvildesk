@@ -81,11 +81,34 @@ public:
         ++entry->active;
         return Lease(entry, entry->resource);
     }
-    // Must be called externally, never by a holder of the same handle Lease.
-    // Invalidates the token atomically before waiting for accepted operations.
-    // Returns the resource only after all prior leases have exited; caller
-    // then performs owned-looper shutdown, JNI cleanup, renderer retirement.
-    std::shared_ptr<Resource> invalidateAndDrain(Handle handle) {
+    // A retirement ticket keeps the invalidated entry alive while the
+    // external owner interrupts blocking I/O. Do not drain from a lease.
+    class Retirement final {
+    public:
+        Retirement() = default;
+        Retirement(const Retirement&) = delete;
+        Retirement& operator=(const Retirement&) = delete;
+        Retirement(Retirement&&) noexcept = default;
+        Retirement& operator=(Retirement&&) = delete;
+        explicit operator bool() const noexcept { return !!entry_; }
+        Resource* get() const noexcept {
+            return entry_ ? entry_->resource.get() : nullptr;
+        }
+        // Only the serialized retirement owner may call takeAfterDrain.
+        std::shared_ptr<Resource> takeAfterDrain() {
+            if (!entry_) return {};
+            auto entry = std::move(entry_);
+            std::unique_lock<std::mutex> lock(entry->mutex);
+            entry->drained.wait(lock, [&] { return entry->active == 0; });
+            return std::move(entry->resource);
+        }
+    private:
+        friend class RendererHandleRegistry;
+        explicit Retirement(std::shared_ptr<Entry> entry) : entry_(std::move(entry)) {}
+        std::shared_ptr<Entry> entry_;
+    };
+
+    Retirement closeAdmission(Handle handle) {
         std::shared_ptr<Entry> entry;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -98,9 +121,12 @@ public:
             }
             entries_.erase(it);
         }
-        std::unique_lock<std::mutex> lock(entry->mutex);
-        entry->drained.wait(lock, [&] { return entry->active == 0; });
-        return std::move(entry->resource);
+        return Retirement(std::move(entry));
+    }
+
+    // Preserve the original combined API for non-blocking resource models.
+    std::shared_ptr<Resource> invalidateAndDrain(Handle handle) {
+        return closeAdmission(handle).takeAfterDrain();
     }
 private:
     std::mutex mutex_;

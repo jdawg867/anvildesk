@@ -1,8 +1,8 @@
 # M8 ART registration diagnostic — Samsung acceptance gate
 
-Status: **packaging/preflight only**, NOT authorized for production native loading.
+Status: **isolated Samsung ART instrumentation PASS (1/1)**, NOT authorized for production native loading.
 Repository: `jdawg867/anvildesk`, feature branch `feature/android-x11-display-input`,
-draft PR #21. Real ART execution is **not yet confirmed**.
+draft PR #21. Real ART diagnostic execution was reported PASS on 2026-12-21.
 
 ## Separation
 
@@ -39,10 +39,9 @@ bash /tmp/verify-m8-art-registration-test-apks.sh "$RUN_ID" "$SHA"
 This command is **read-only**: it does not invoke ADB, install APKs, execute
 JNI, or modify the phone. If provenance verification fails, stop.
 
-## Future device gate (not yet authorized)
+## Controlled device gate (executed with explicit opt-in)
 
-Before a separate opt-in `--run-on-device` procedure is introduced,
-validate a single ADB serial, the Samsung `SM-G766U` model, supported
+The explicitly selected `--run-on-device` procedure validates a single ADB serial, the Samsung `SM-G766U` model, supported
 `arm64-v8a` ABI, API level, isolated signed APK pair, and absence of
 conflicting diagnostic package installations. Preserve the existing phone
 package and user data. Never `adb uninstall` the production package,
@@ -55,3 +54,35 @@ has an explicit opt-in argument `m8ArtRegistrationDiagnostic=true`;
 without it, the test skips. Even if it passes, that is only a diagnostic
 result for ART registration behavior, not authorization to promote M8
 native loading or merge PR #21.
+
+## Samsung SM-G766U ART acceptance result — 2026-12-21
+
+**Evidence source:** output supplied by the Samsung ADB operator in the
+AnvilDesk development conversation. This section records that reported
+physical-device observation; GitHub Actions alone did not execute the test.
+
+- Device: Samsung `SM-G766U` / `xcover7pro`; Android API `37`; `arm64-v8a`.
+- Wireless ADB serial: operator-selected device (not needed in permanent logs).
+- Build commit: `a33d4a5a3ca30506d194b49075146cda1eddde59`.
+- Diagnostic packaging run: `50927051562`, completed successfully.
+- Artifact: `17492615654`; SHA-256 artifact ZIP digest:
+  `7075e40f6b1e3e141c238106e7937c95a247d768e7fc2e48c0021122769e6d7f`.
+- Corrected native diagnostic compiled with static C++ runtime; both build
+  and packaged ELF dependency checks passed before device execution.
+- Test class: `M8ArtRegistrationInstrumentedTest`;
+  `rejectedRegistrationRecoversAndUnregisters`.
+- Device output included `OK (1 test)`,
+  `M8_ART_DIAGNOSTIC_DEVICE_EXECUTED=true`, and
+  `M8_ART_DIAGNOSTIC_INSTRUMENTATION=PASS`.
+- Independent wrapper checks reported
+  `M8_PRODUCTION_APP_UNCHANGED=PASS` and
+  `M8_DIAGNOSTIC_CLEANUP=PASS`.
+- Previous first device attempt failed to load the diagnostic because
+  `libc++_shared.so` was missing. This was a packaging/runtime-link
+  issue, corrected in the successful build.
+- No user-data changes, production library promotion, Lorie renderer
+  execution, or PR merge is claimed or authorized here.
+
+**Scope:** validates the isolated JNI registration failure/exception
+recovery, registration/invocation and deregistration behavior through ART.
+This is not acceptance of the complete Android X11 renderer/input system.

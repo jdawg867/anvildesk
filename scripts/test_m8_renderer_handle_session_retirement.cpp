@@ -67,4 +67,53 @@ int main() {
     next.release();
     assert(registry.invalidateAndDrain(replacement));
     assert(!registry.acquire(replacement));
+
+    // Independent renderer handles must not share a retirement barrier.
+    // A lease on generation A blocks A only: B can retire completely,
+    // and neither invalidated token is ever accepted again.
+    SessionRetirement backendA;
+    SessionRetirement backendB;
+    backendA.permit = true;
+    backendB.permit = true;
+    auto resourceA = std::make_shared<int>(101);
+    std::weak_ptr<int> weakA = resourceA;
+    const auto handleA = registry.publish(resourceA);
+    resourceA.reset();
+    auto leaseA = registry.acquire(handleA);
+    assert(leaseA);
+    auto resourceB = std::make_shared<int>(202);
+    std::weak_ptr<int> weakB = resourceB;
+    const auto handleB = registry.publish(resourceB);
+    resourceB.reset();
+    RendererHandleSessionRetirement<int, SessionRetirement> retireA(
+        registry, handleA, backendA);
+    RendererHandleSessionRetirement<int, SessionRetirement> retireB(
+        registry, handleB, backendB);
+
+    std::promise<bool> finishedA;
+    auto resultA = finishedA.get_future();
+    std::thread closerA([&] {
+        finishedA.set_value(retireA.shutdownAndRetire());
+    });
+    const auto cutoff = std::chrono::steady_clock::now() + 5s;
+    while (registry.acquire(handleA) && std::chrono::steady_clock::now() < cutoff)
+        std::this_thread::yield();
+    assert(!registry.acquire(handleA));
+    assert(resultA.wait_for(20ms) == std::future_status::timeout);
+    assert(retireB.shutdownAndRetire());
+    assert(retireB.retired());
+    assert(backendB.calls == 1);
+    assert(weakB.expired());
+    assert(!registry.acquire(handleB));
+    assert(!weakA.expired());
+    assert(backendA.calls == 0);
+    leaseA.release();
+    assert(resultA.wait_for(5s) == std::future_status::ready);
+    assert(resultA.get());
+    closerA.join();
+    assert(retireA.retired() && weakA.expired());
+    assert(backendA.calls == 1);
+    assert(!registry.acquire(handleA));
+    assert(retireA.shutdownAndRetire() && retireB.shutdownAndRetire());
+    assert(backendA.calls == 1 && backendB.calls == 1);
 }

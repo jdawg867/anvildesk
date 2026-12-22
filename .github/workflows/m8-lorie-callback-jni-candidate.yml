@@ -1,0 +1,130 @@
+name: M8 real Lorie callback JNI scope ARM64 candidate
+
+on:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - 'scripts/patch-m8-lorie-handle-candidate.py'
+      - 'scripts/m8-renderer-handle-registry.h'
+      - 'scripts/patch-m8-jni-registration.py'
+      - 'scripts/patch-m8-renderer-looper-disconnect.py'
+      - 'scripts/patch-m8-x11-no-tcp.py'
+      - 'scripts/patch-m8-lorie-link-candidate.py'
+      - 'scripts/verify-m8-lorie-link-candidate.sh'
+      - 'scripts/verify-m8-upstream-no-tcp.py'
+      - 'scripts/patch-m8-lorie-callback-jni-candidate.py'
+      - 'scripts/m8-renderer-callback-jni-scope.h'
+      - 'scripts/m8-renderer-jni-thread-env.h'
+      - '.github/workflows/m8-lorie-callback-jni-candidate.yml'
+  pull_request:
+    paths:
+      - 'scripts/patch-m8-lorie-handle-candidate.py'
+      - 'scripts/m8-renderer-handle-registry.h'
+      - 'scripts/patch-m8-jni-registration.py'
+      - 'scripts/patch-m8-renderer-looper-disconnect.py'
+      - 'scripts/patch-m8-x11-no-tcp.py'
+      - 'scripts/patch-m8-lorie-link-candidate.py'
+      - 'scripts/verify-m8-lorie-link-candidate.sh'
+      - 'scripts/verify-m8-upstream-no-tcp.py'
+      - 'scripts/patch-m8-lorie-callback-jni-candidate.py'
+      - 'scripts/m8-renderer-callback-jni-scope.h'
+      - 'scripts/m8-renderer-jni-thread-env.h'
+      - '.github/workflows/m8-lorie-callback-jni-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-callback-jni-link-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify pinned upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/termux/termux-x11.git upstream
+          git -C upstream checkout --detach fa3a8b430e2896a19f44c99a9cb056254615ae06
+          test "$(git -C upstream rev-parse HEAD)" = fa3a8b430e2896a19f44c99a9cb056254615ae06
+      - name: Migrate actual JNI handle sites in isolated upstream tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          python3 scripts/patch-m8-lorie-handle-candidate.py "$cpp/activity.cpp" "$cpp/cmdentrypoint.cpp" | tee candidate-report.txt
+          grep -Fx 'M8_LORIE_PINNED_SOURCE_HANDLE_TRANSFORM=PASS' candidate-report.txt
+          grep -Fx 'M8_LORIE_SOURCE_DRIFT_NEGATIVE_CONTROLS=PASS' candidate-report.txt
+          grep -Fx 'M8_LORIE_JNI_HANDLE_LEASE_SITES=22' candidate-report.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' candidate-report.txt
+          python3 scripts/verify-m8-upstream-no-tcp.py "$cpp/cmdentrypoint.cpp"
+          cp scripts/m8-renderer-handle-registry.h "$cpp/"
+          git -C upstream diff --check
+          test "$(git -C upstream diff --name-only | wc -l)" -eq 2
+          git -C upstream diff --stat
+      - name: Prepare upstream submodules and host generators
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C upstream submodule update --init --recursive --jobs 8
+          git -C upstream submodule status --recursive > m8-candidate-submodules.txt
+          if grep -Eq '^[+-U]' m8-candidate-submodules.txt; then exit 1; fi
+          sudo apt-get update
+          sudo apt-get install -y bison flex ninja-build cmake python3 patch binutils
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;29.0.14206865"
+      - name: Apply isolated static C++ runtime link policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp
+          python3 scripts/patch-m8-lorie-link-candidate.py "$cpp/recipes/xserver.cmake" "$cpp/lorie/activity.cpp" | tee m8-link-policy.txt
+          grep -Fx 'M8_LORIE_STATIC_RUNTIME_CANDIDATE_PATCH=PASS' m8-link-policy.txt
+          grep -Fx 'M8_LORIE_LINK_POLICY_DRIFT_NEGATIVE_CONTROLS=PASS' m8-link-policy.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-link-policy.txt
+          git -C upstream diff --check
+      - name: Migrate real callback JNI dispatch without changing looper ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-renderer-callback-jni-scope.h scripts/m8-renderer-jni-thread-env.h "$cpp/"
+          python3 scripts/patch-m8-lorie-callback-jni-candidate.py "$cpp/activity.cpp" | tee m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_EVENT_PATHS=7' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_THREAD_ENV_SOURCE=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_LOCAL_FRAME_SOURCE=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_RECURSIVE_DISCONNECT_REMOVED=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_SOURCE_DRIFT_NEGATIVE_CONTROLS=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-callback-jni.txt
+          git -C upstream diff --check
+      - name: Configure pinned NDK ARM64 static runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          test -s "$ndk/build/cmake/android.toolchain.cmake"
+          cmake -S upstream/lorie/src/main/cpp -B "$RUNNER_TEMP/m8-lorie-callback-jni" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static
+      - name: Link actual Xlorie target (never package or load)
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-callback-jni"
+          cmake --build "$build" --target Xlorie --parallel 4
+      - name: Verify ARM64 ELF and retained handle candidate without execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/verify-m8-lorie-link-candidate.sh \
+            "$RUNNER_TEMP/m8-lorie-callback-jni" "$ANDROID_HOME/ndk/29.0.14206865"
+      - name: Record real callback candidate link boundary
+        run: |
+          echo 'M8_REAL_CALLBACK_JNI_ARM64_LINK=PASS'
+          echo 'M8_LORIE_CALLBACK_MIGRATION_VERIFIED=false'
+          echo 'M8_NATIVE_LOAD_AUTHORIZED=false'

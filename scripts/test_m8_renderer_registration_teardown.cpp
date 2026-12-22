@@ -67,10 +67,22 @@ int main() {
     assert(registrationBackend.unregisters == 0);
     assert(registration.registered());
     assert(sessionBackend.calls == 0);
+    // A second teardown caller must not bypass the blocked lease drain
+    // or deregister the native methods while the first caller is waiting.
+    std::promise<bool> secondFinished;
+    auto secondResult = secondFinished.get_future();
+    std::thread secondCloser([&] {
+        secondFinished.set_value(teardown.shutdownAndUnregister());
+    });
+    assert(secondResult.wait_for(20ms) == std::future_status::timeout);
+    assert(registrationBackend.unregisters == 0);
     active.release();
     assert(result.wait_for(5s) == std::future_status::ready);
     assert(result.get());
+    assert(secondResult.wait_for(5s) == std::future_status::ready);
+    assert(secondResult.get());
     closer.join();
+    secondCloser.join();
     assert(teardown.complete());
     assert(retirement.retired());
     assert(!registration.registered());

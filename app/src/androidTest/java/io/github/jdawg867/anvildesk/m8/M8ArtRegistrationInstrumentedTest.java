@@ -36,8 +36,14 @@ public final class M8ArtRegistrationInstrumentedTest {
                 nativeLibrary.isFile());
         // Test-only explicit load after package/opt-in checks.
         System.load(nativeLibrary.getAbsolutePath());
-        assertEquals("ART registration recovery failure stage", 0,
-                M8ArtRegistrationDiagnostic.runProbe(M8ArtRegistrationTarget.class));
-        assertFalse(M8NativeLoadingPolicy.mayLoadLibrary(null));
+        // Several fresh registration/recovery/unregistration cycles exercise
+        // ART lifecycle reuse without invoking a native method after teardown.
+        // This remains one opt-in instrumentation test in a separate APK.
+        for (int cycle = 1; cycle <= 3; cycle++) {
+            assertEquals("ART registration recovery failure at cycle " + cycle,
+                    0, M8ArtRegistrationDiagnostic.runProbe(M8ArtRegistrationTarget.class));
+            assertFalse("native loading policy changed at cycle " + cycle,
+                    M8NativeLoadingPolicy.mayLoadLibrary(null));
+        }
     }
 }

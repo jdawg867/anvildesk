@@ -91,7 +91,8 @@ static jclass FindClassOrDie(""")
     activity = once(activity,
         "    return (jlong) (intptr_t) new (malloc(sizeof(LorieViewResources))) LorieViewResources(env, thiz);",
         """    auto handle = m8RendererRegistry().publish(std::make_shared<LorieViewResources>(env, thiz));
-    if (handle > static_cast<M8LorieHandleRegistry::Handle>(std::numeric_limits<jlong>::max())) {
+    // Xorg misc.h defines function-like max(a,b); parenthesize the member to avoid macro expansion.
+    if (handle > static_cast<M8LorieHandleRegistry::Handle>((std::numeric_limits<jlong>::max)())) {
         m8RendererRegistry().invalidateAndDrain(handle);
         return 0;
     }

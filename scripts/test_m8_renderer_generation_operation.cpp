@@ -6,6 +6,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 using namespace std::chrono_literals;
 using namespace anvildesk_m8;
@@ -76,4 +77,26 @@ int main() {
     assert(calls == 1);
     assert(registry.invalidateAndDrain(replacement));
     assert(!ops.withCurrent(replacement, 42, [&](SurfaceResource&) { ++calls; }));
+
+    // A JNI-style callback that throws must release its registry lease.
+    // The generation can coincide with a retired generation; handle identity
+    // still prevents any stale invocation reaching a newly published resource.
+    const auto exceptionHandle =
+        registry.publish(std::make_shared<SurfaceResource>(41));
+    assert(exceptionHandle != old && exceptionHandle != replacement);
+    int exceptions = 0;
+    try {
+        ops.withCurrent(exceptionHandle, 41, [&](SurfaceResource&) {
+            throw std::runtime_error("synthetic callback failure");
+        });
+        assert(false && "exception must propagate");
+    } catch (const std::runtime_error&) {
+        ++exceptions;
+    }
+    assert(exceptions == 1);
+    assert(!ops.withCurrent(old, 41, [&](SurfaceResource&) { ++calls; }));
+    assert(registry.invalidateAndDrain(exceptionHandle));
+    assert(!ops.withCurrent(exceptionHandle, 41,
+                            [&](SurfaceResource&) { ++calls; }));
+    assert(calls == 1);
 }

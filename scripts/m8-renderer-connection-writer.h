@@ -76,6 +76,15 @@ public:
         fd_ = -1;
         return true;
     }
+    // Fail the matching mapped graphics generation, never a replacement.
+    // The external owner still holds and closes this borrowed fd after join.
+    bool abortGeneration(std::uint64_t expected) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!expected || fd_ < 0 || generation_ != expected) return false;
+        (void)shutdown(fd_, SHUT_RDWR);
+        fd_ = -1;
+        return true;
+    }
     // One serialized, nonblocking stream transaction (header + payload).
     // On partial send or backpressure abandon the connection, not the rest
     // of the frame. The external owner still closes only after reader join.

@@ -10,6 +10,9 @@ on:
       - 'scripts/verify-m8-secondary-process.py'
       - 'scripts/verify-m8-native-promotion-block.py'
       - 'scripts/test-m8-native-promotion-block.py'
+      - 'docs/development/evidence/m8-d3h-fold8-process-epoch.json'
+      - 'docs/development/m8-d3i-physical-evidence-and-integration-readiness.md'
+      - 'scripts/verify-m8-process-epoch-device-evidence.py'
       - '.github/workflows/m8-native-promotion-block.yml'
   pull_request:
     paths:
@@ -19,6 +22,9 @@ on:
       - 'scripts/verify-m8-secondary-process.py'
       - 'scripts/verify-m8-native-promotion-block.py'
       - 'scripts/test-m8-native-promotion-block.py'
+      - 'docs/development/evidence/m8-d3h-fold8-process-epoch.json'
+      - 'docs/development/m8-d3i-physical-evidence-and-integration-readiness.md'
+      - 'scripts/verify-m8-process-epoch-device-evidence.py'
       - '.github/workflows/m8-native-promotion-block.yml'
   workflow_dispatch:
 
@@ -49,3 +55,9 @@ jobs:
           grep -Fx 'M8_PRODUCTION_NATIVE_POLICY_SEALED=PASS' /tmp/m8-promotion-block.txt
           grep -Fx 'M8_SECONDARY_SERVICE_DISABLED=PASS' /tmp/m8-promotion-block.txt
           grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' /tmp/m8-promotion-block.txt
+      - name: Verify historical physical diagnostic record and authorization denials
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-m8-process-epoch-device-evidence.py \
+            docs/development/evidence/m8-d3h-fold8-process-epoch.json

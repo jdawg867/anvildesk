@@ -47,3 +47,7 @@ clean up only packages it installed. It must not install, update, start
 or remove the production application. No ADB call, phone installation,
 emulator execution, Xlorie load, or production restart is performed or
 authorized by D3F itself.
+
+Follow-up: [D3I physical evidence acceptance and integration readiness](m8-d3i-physical-evidence-and-integration-readiness.md)
+records the exact D3G-R1 and D3H operator-reported ARM64 results. The
+production boundary remains sealed.

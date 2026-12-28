@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "checkpoint": "M8-10D3H",
+  "source": {
+    "kind": "operator_supplied_terminal_transcript",
+    "operator_transcript_sha256": "053a8d2d4dfb5300917a5ce9dcd24030ad3cb1492db052cf7a221b1b47deb79d",
+    "hosted_ci_executed_physical_tests": false
+  },
+  "tested_artifact": {
+    "git_head": "deab94db461e997491ef2df175850c36a4e9e11c",
+    "build_run_id": 52394400835,
+    "build_run_attempt": 1,
+    "artifact_id": 18092865028,
+    "artifact_zip_sha256": "6bbbf25608e1e573aed320de3272e4cfc66c1759548505b17959faf037eeeb38",
+    "target_apk_sha256": "15528d95fe43a5873dbc4578b2853041d10b2ecd35b3b2cad98fcfcef41f08d1",
+    "test_apk_sha256": "078aabfcd40336dfb3564b85e88a96f69a9f207fbda87c177aa04921fa5326f5",
+    "jni_sha256": "77bcf8cb35248fa6047a8358effedd581de77b0e15e9d20cd42b27750eab7f2a",
+    "signer_certificate_sha256": "b4226f732e413a594a4d408f7d6edeaddf500d8ce3d990eb068702a2a06f741e"
+  },
+  "ci": {
+    "push_success": 7,
+    "pull_request_success": 45,
+    "arm64_pr_packaging_run_id": 52394410588,
+    "x86_64_push_emulator_run_id": 52394400704,
+    "x86_64_pr_emulator_run_id": 52394410672
+  },
+  "device": {
+    "manufacturer": "samsung",
+    "model": "SM-F971U",
+    "abi": "arm64-v8a",
+    "android_release": "17",
+    "sdk": 37
+  },
+  "diagnostic": {
+    "target_package": "io.github.jdawg867.anvildesk.m8processdiag",
+    "test_package": "io.github.jdawg867.anvildesk.m8processdiag.test",
+    "runner": "androidx.test.runner.AndroidJUnitRunner",
+    "test_class": "io.github.jdawg867.anvildesk.m8.M8EpochInstrumentedTest",
+    "native_library": "libm8_epoch_role_diag.so"
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "cases": [
+        {
+          "name": "freshSupervisorAndPeersRecoverNewEpochAndBacking",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "recoveryGateRequiresAllThreeExactDeaths",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathBeforeMappingPublicationDiscardsCandidate",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathBeforeNativeClaimDeniesAdmission",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathRevokesLivePeers",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "twoPeersMustDieBeforeFreshMapping",
+          "starts": 1,
+          "passes": 1
+        }
+      ],
+      "instrumentation_code": -1,
+      "runner_seconds": 1.511,
+      "clean_start": true,
+      "staged_apk_hashes_verified": true,
+      "exact_apk_installation_verified": true,
+      "target_removed": true,
+      "test_removed": true,
+      "scratch_removed": true
+    },
+    {
+      "cycle": 2,
+      "cases": [
+        {
+          "name": "freshSupervisorAndPeersRecoverNewEpochAndBacking",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "recoveryGateRequiresAllThreeExactDeaths",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathBeforeMappingPublicationDiscardsCandidate",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathBeforeNativeClaimDeniesAdmission",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathRevokesLivePeers",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "twoPeersMustDieBeforeFreshMapping",
+          "starts": 1,
+          "passes": 1
+        }
+      ],
+      "instrumentation_code": -1,
+      "runner_seconds": 1.551,
+      "clean_start": true,
+      "staged_apk_hashes_verified": true,
+      "exact_apk_installation_verified": true,
+      "target_removed": true,
+      "test_removed": true,
+      "scratch_removed": true
+    },
+    {
+      "cycle": 3,
+      "cases": [
+        {
+          "name": "freshSupervisorAndPeersRecoverNewEpochAndBacking",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "recoveryGateRequiresAllThreeExactDeaths",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathBeforeMappingPublicationDiscardsCandidate",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathBeforeNativeClaimDeniesAdmission",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "supervisorDeathRevokesLivePeers",
+          "starts": 1,
+          "passes": 1
+        },
+        {
+          "name": "twoPeersMustDieBeforeFreshMapping",
+          "starts": 1,
+          "passes": 1
+        }
+      ],
+      "instrumentation_code": -1,
+      "runner_seconds": 1.413,
+      "clean_start": true,
+      "staged_apk_hashes_verified": true,
+      "exact_apk_installation_verified": true,
+      "target_removed": true,
+      "test_removed": true,
+      "scratch_removed": true
+    }
+  ],
+  "summary": {
+    "completed_cycles": 3,
+    "passed_test_executions": 18,
+    "exit_code": 0,
+    "final_cleanup_verified": true,
+    "physical_diagnostic_stability_verified": true,
+    "production_apk_modified": false,
+    "xlorie_loaded": false
+  },
+  "authorizations": {
+    "real_xlorie_diagnostic_load": false,
+    "production_native_load": false,
+    "production_restart": false,
+    "in_process_restart": false,
+    "renderer_reconnect": false,
+    "direct_flip": false,
+    "opaque_dri3_import": false
+  }
+}

@@ -75,6 +75,10 @@ on:
       - 'scripts/test_m8_native_call_watchdog.cpp'
       - 'scripts/test_m8_native_call_watchdog_c.c'
       - 'scripts/patch-m8-lorie-native-watchdog-candidate.py'
+      - 'scripts/m8-lorie-process-role.h'
+      - 'scripts/m8-lorie-process-role.c'
+      - 'scripts/test-m8-lorie-process-role.c'
+      - 'scripts/patch-m8-lorie-process-role-candidate.py'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   pull_request:
     paths:
@@ -149,6 +153,10 @@ on:
       - 'scripts/test_m8_native_call_watchdog.cpp'
       - 'scripts/test_m8_native_call_watchdog_c.c'
       - 'scripts/patch-m8-lorie-native-watchdog-candidate.py'
+      - 'scripts/m8-lorie-process-role.h'
+      - 'scripts/m8-lorie-process-role.c'
+      - 'scripts/test-m8-lorie-process-role.c'
+      - 'scripts/patch-m8-lorie-process-role-candidate.py'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   workflow_dispatch:
 
@@ -280,6 +288,16 @@ jobs:
           grep -Fx 'M8_HOST_OWNED_PEER_REAP_FRESH_MAPPING=PASS' "$RUNNER_TEMP/m8-watch-host.txt"
           ASAN_OPTIONS=detect_leaks=0 timeout 10s "$RUNNER_TEMP/m8-watch-c-test"
           echo 'M8_HOST_NATIVE_WATCHDOG_AND_DRI3_POLICY=PASS'
+      - name: Verify exact process-role admission and irreversible ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -std=gnu11 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie scripts/m8-lorie-process-role.c scripts/test-m8-lorie-process-role.c -o "$RUNNER_TEMP/m8-process-role"
+          ASAN_OPTIONS=detect_leaks=0 timeout 20s "$RUNNER_TEMP/m8-process-role" | tee "$RUNNER_TEMP/m8-role-host.txt"
+          for gate in M8_ROLE_UNCLAIMED_AND_FAILED_START_DENIAL M8_ROLE_EXCLUSIVE_CONCURRENT_ADMISSION M8_ROLE_FORK_INHERITANCE_DENIAL M8_ROLE_IRREVERSIBLE_RETIREMENT; do
+            grep -Fx "$gate=PASS" "$RUNNER_TEMP/m8-role-host.txt"
+          done
+          echo 'M8_D3B_HOST_PROCESS_ROLE=PASS'
   arm64-native-watchdog-link-only:
     needs: split-retirement-host
     runs-on: ubuntu-24.04
@@ -575,6 +593,19 @@ jobs:
             grep -Fx "$gate=false" m8-native-watchdog.txt
           done
           git -C upstream diff --check
+      - name: Partition actual JNI server and renderer ownership without authorizing load
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp
+          cp scripts/m8-lorie-process-role.h scripts/m8-lorie-process-role.c "$cpp/lorie/"
+          python3 scripts/patch-m8-lorie-process-role-candidate.py "$cpp/lorie/cmdentrypoint.cpp" "$cpp/lorie/activity.cpp" "$cpp/lorie/lorie.h" "$cpp/recipes/xserver.cmake" | tee m8-process-role.txt
+          for gate in M8_D3B_ACTUAL_JNI_ROLE_PARTITION_SOURCE M8_D3B_ACTUAL_SERVER_ENTRY_OWNERSHIP_SOURCE M8_D3B_ACTUAL_RENDERER_ENTRY_OWNERSHIP_SOURCE M8_D3B_ROLE_SOURCE_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-process-role.txt
+          done
+          grep -Fx 'M8_D3B_XLORIE_LOAD_AUTHORIZED=false' m8-process-role.txt
+          grep -Fx 'M8_D3B_PRODUCTION_RESTART_AUTHORIZED=false' m8-process-role.txt
+          git -C upstream diff --check
       - name: Configure pinned NDK ARM64 static runtime
         shell: bash
         run: |
@@ -669,6 +700,25 @@ jobs:
           grep -F 'pthread_cond_timedwait' m8-link-evidence/watchdog-undefined.txt
           grep -E ' U _exit$' m8-link-evidence/watchdog-undefined.txt
           echo 'M8_REAL_NATIVE_WATCHDOG_ARM64_LINK=PASS'
+          for symbol in claim claimed begin publish active retire; do
+            grep -E " [tT] m8_lorie_role_${symbol}$" m8-link-evidence/defined.txt
+          done
+          if grep -F 'm8_lorie_role_' m8-link-evidence/exports.txt; then exit 1; fi
+          role_obj="$RUNNER_TEMP/m8-lorie-native-watchdog/CMakeFiles/Xlorie.dir/lorie/m8-lorie-process-role.c.o"
+          test -s "$role_obj"
+          llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$llvm/llvm-nm" --undefined-only "$command_obj" > m8-link-evidence/role-command-undefined.txt
+          for symbol in claimed begin publish active retire; do
+            grep -E " U m8_lorie_role_${symbol}$" m8-link-evidence/role-command-undefined.txt
+            grep -E " U m8_lorie_role_${symbol}$" m8-link-evidence/activity-undefined.txt
+          done
+          if grep -E ' U m8_lorie_role_claim$' m8-link-evidence/role-command-undefined.txt m8-link-evidence/activity-undefined.txt; then exit 1; fi
+          "$llvm/llvm-nm" --undefined-only "$role_obj" > m8-link-evidence/role-undefined.txt
+          grep -E ' U getpid$' m8-link-evidence/role-undefined.txt
+          echo 'M8_D3B_ACTUAL_PROCESS_ROLE_ARM64_LINK=PASS'
+          echo 'M8_D3B_ACTUAL_XLORIE_RUNTIME_VERIFIED=false'
+          echo 'M8_D3B_XLORIE_LOAD_AUTHORIZED=false'
+          echo 'M8_D3B_PRODUCTION_RESTART_AUTHORIZED=false'
           echo 'M8_NATIVE_BACKEND_RUNTIME_VERIFIED=false'
           echo 'M8_PROCESS_RESTART_AUTHORIZED=false'
           echo 'M8_DRI3_OPAQUE_IMPORT_AUTHORIZED=false'

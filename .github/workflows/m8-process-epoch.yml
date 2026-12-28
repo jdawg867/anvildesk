@@ -150,7 +150,7 @@ jobs:
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod u+rw /dev/kvm
-      - name: Exercise Binder-to-native ownership and real supervisor death on a hosted emulator
+      - name: Exercise Binder-to-native ownership and fresh three-process epoch recovery on a hosted emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

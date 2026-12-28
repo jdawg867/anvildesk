@@ -20,6 +20,8 @@ expected = {
     'supervisorDeathRevokesLivePeers',
     'supervisorDeathBeforeNativeClaimDeniesAdmission',
     'supervisorDeathBeforeMappingPublicationDiscardsCandidate',
+    'recoveryGateRequiresAllThreeExactDeaths',
+    'freshSupervisorAndPeersRecoverNewEpochAndBacking',
 }
 matches = {}
 for result in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
@@ -31,6 +33,10 @@ for result in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
         assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')), name
         matches[name] = case
 assert set(matches) == expected, f'missing exact instrumentation cases: {expected-set(matches)}'
+print('M8_D3E_ALL_THREE_EXACT_DEATHS_BEFORE_REPLACEMENT=PASS')
+print('M8_D3E_FRESH_SUPERVISOR_AND_PEERS_RUNTIME=PASS')
+print('M8_D3E_STALE_EPOCH_ENDPOINT_AND_INCARNATION_DENIAL=PASS')
+print('M8_D3E_INDEPENDENT_OLD_AND_FRESH_BACKING=PASS')
 print('M8_D3D_EXACT_SUPERVISOR_TOKEN_DEATH_AND_NATIVE_REVOCATION=PASS')
 print('M8_D3D_INTERRUPTED_ADMISSION_BEFORE_CLAIM=PASS')
 print('M8_D3D_INTERRUPTED_MAP_CANDIDATE_DISCARDED=PASS')

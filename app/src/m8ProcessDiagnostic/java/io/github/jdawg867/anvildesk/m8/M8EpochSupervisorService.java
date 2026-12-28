@@ -18,10 +18,62 @@ public final class M8EpochSupervisorService extends Service {
     static final int INFO = IBinder.FIRST_CALL_TRANSACTION;
     static final int FORWARD = INFO + 1;
     static final int RETIRE_SELF = INFO + 2;
+    static final int ARM_EPOCH = INFO + 3;
     static final int ADMIT = 1, MAP = 2;
     private static final String INCARNATION = UUID.randomUUID().toString();
     private final Binder lifetime = new Binder();
     private final AtomicBoolean busy = new AtomicBoolean();
+    private static final AtomicBoolean PROCESS_EPOCH_CONSUMED = new AtomicBoolean();
+    private volatile EpochBinding armed;
+
+    private static final class PeerBinding {
+        final IBinder endpoint;
+        final String incarnation;
+        final int role;
+        IBinder.DeathRecipient recipient;
+        boolean watched;
+        PeerBinding(IBinder endpoint, String incarnation, int role) {
+            this.endpoint = endpoint; this.incarnation = incarnation; this.role = role;
+        }
+        void unlink() {
+            if (watched) {
+                try { endpoint.unlinkToDeath(recipient, 0); }
+                catch (java.util.NoSuchElementException ignored) { }
+                watched = false;
+            }
+        }
+    }
+
+    private static final class EpochBinding {
+        final long generation;
+        final int controllerPid;
+        final PeerBinding server, renderer;
+        final AtomicBoolean revoked = new AtomicBoolean();
+
+        EpochBinding(long generation, int controllerPid, PeerBinding server, PeerBinding renderer) {
+            this.generation = generation; this.controllerPid = controllerPid;
+            this.server = server; this.renderer = renderer;
+        }
+        boolean live() {
+            return !revoked.get() && server.endpoint.isBinderAlive() && renderer.endpoint.isBinderAlive();
+        }
+        boolean matches(IBinder endpoint, String incarnation, int role, long epoch, int caller) {
+            PeerBinding peer = role == M8EpochPeerService.NATIVE_SERVER ? server
+                    : role == M8EpochPeerService.NATIVE_RENDERER ? renderer : null;
+            return peer != null && endpoint == peer.endpoint && peer.incarnation.equals(incarnation)
+                    && generation == epoch && controllerPid == caller && live();
+        }
+        void watch(PeerBinding peer) throws RemoteException {
+            peer.recipient = () -> revoked.set(true);
+            peer.endpoint.linkToDeath(peer.recipient, 0);
+            peer.watched = true;
+        }
+        void revoke() {
+            revoked.set(true);
+            server.unlink();
+            renderer.unlink();
+        }
+    }
 
     private void requireDiagnosticProcess() {
         if (!getPackageName().equals("io.github.jdawg867.anvildesk.m8processdiag")
@@ -38,7 +90,7 @@ public final class M8EpochSupervisorService extends Service {
             requireDiagnosticProcess();
             if (Binder.getCallingUid() != Process.myUid())
                 throw new SecurityException("UID mismatch");
-            if (code != INFO && code != FORWARD && code != RETIRE_SELF)
+            if (code != INFO && code != FORWARD && code != RETIRE_SELF && code != ARM_EPOCH)
                 return super.onTransact(code, data, reply, flags);
             data.enforceInterface(DESCRIPTOR);
             if (code == RETIRE_SELF) {
@@ -64,7 +116,8 @@ public final class M8EpochSupervisorService extends Service {
             if (!busy.compareAndSet(false, true))
                 throw new SecurityException("supervisor operation already in flight");
             try {
-                forward(data);
+                if (code == ARM_EPOCH) arm(data);
+                else forward(data);
                 reply.writeNoException();
                 return true;
             } finally {
@@ -72,6 +125,71 @@ public final class M8EpochSupervisorService extends Service {
             }
         }
     };
+
+    // Read the remote peer's actual diagnostic identity and initial state.
+    // The controller supplied two exact endpoints; verify their role and
+    // incarnation rather than trusting PID or binder address alone.
+    private PeerBinding readPeer(Parcel request, int role) {
+        IBinder endpoint = request.readStrongBinder();
+        String incarnation = request.readString();
+        if (endpoint == null || endpoint instanceof Binder || !endpoint.isBinderAlive()
+                || incarnation == null || incarnation.isEmpty())
+            throw new SecurityException("invalid epoch peer");
+        return new PeerBinding(endpoint, incarnation, role);
+    }
+
+    private void verifyFresh(PeerBinding peer) throws RemoteException {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(M8EpochPeerService.DESCRIPTOR);
+            if (!peer.endpoint.transact(M8EpochPeerService.INFO, data, reply, 0))
+                throw new SecurityException("peer identity unavailable");
+            reply.readException();
+            String actual = reply.readString();
+            int pid = reply.readInt(); // consistency diagnostic, not death authority
+            long mapped = reply.readLong();
+            int marker = reply.readInt();
+            int role = reply.readInt();
+            long nativeEpoch = reply.readLong();
+            int active = reply.readInt(), supervisorDied = reply.readInt();
+            int quarantined = reply.readInt(), attempts = reply.readInt();
+            int admitted = reply.readInt(), discarded = reply.readInt();
+            reply.enforceNoDataAvail();
+            if (!peer.incarnation.equals(actual) || pid <= 0 || pid == Process.myPid()
+                    || role != peer.role || mapped != 0 || marker != 0 || nativeEpoch != 0
+                    || active != 0 || supervisorDied != 0 || quarantined != 0
+                    || attempts != 0 || admitted != 0 || discarded != 0)
+                throw new SecurityException("peer is not a fresh exact diagnostic role");
+        } finally { data.recycle(); reply.recycle(); }
+    }
+
+    private void arm(Parcel request) throws RemoteException {
+        long generation = request.readLong();
+        PeerBinding server = readPeer(request, M8EpochPeerService.NATIVE_SERVER);
+        PeerBinding renderer = readPeer(request, M8EpochPeerService.NATIVE_RENDERER);
+        request.enforceNoDataAvail();
+        int caller = Binder.getCallingPid();
+        if (armed != null || PROCESS_EPOCH_CONSUMED.get() || generation <= 0
+                || caller <= 0 || caller == Process.myPid()
+                || server.endpoint == renderer.endpoint
+                || server.incarnation.equals(renderer.incarnation)
+                || INCARNATION.equals(server.incarnation) || INCARNATION.equals(renderer.incarnation))
+            throw new SecurityException("supervisor epoch admission mismatch");
+        verifyFresh(server);
+        verifyFresh(renderer);
+        if (!PROCESS_EPOCH_CONSUMED.compareAndSet(false, true))
+            throw new SecurityException("supervisor process epoch already consumed");
+        EpochBinding candidate = new EpochBinding(generation, caller, server, renderer);
+        try {
+            candidate.watch(server);
+            candidate.watch(renderer);
+            if (!candidate.live()) throw new SecurityException("peer lost during supervisor arm");
+            armed = candidate;
+        } catch (RemoteException | RuntimeException error) {
+            candidate.revoke();
+            throw error;
+        }
+    }
 
     // The only forwarded operations are diagnostic role admission and mapping.
     // The supplied lifetime token is always this supervisor's own local Binder.
@@ -87,6 +205,9 @@ public final class M8EpochSupervisorService extends Service {
                 || (role != M8EpochPeerService.NATIVE_SERVER && role != M8EpochPeerService.NATIVE_RENDERER)
                 || (operation != ADMIT && operation != MAP))
             throw new SecurityException("invalid diagnostic forward");
+        EpochBinding binding = armed;
+        if (binding == null || !binding.matches(peer, incarnation, role, generation, Binder.getCallingPid()))
+            throw new SecurityException("forward outside immutable supervisor epoch");
         SharedMemory mem = operation == MAP ? request.readTypedObject(SharedMemory.CREATOR) : null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         long callingIdentity = Binder.clearCallingIdentity();
@@ -107,6 +228,7 @@ public final class M8EpochSupervisorService extends Service {
                 throw new SecurityException("peer rejected diagnostic transaction");
             reply.readException();
             reply.enforceNoDataAvail();
+            if (!binding.live()) throw new SecurityException("peer lost during forward");
         } finally {
             Binder.restoreCallingIdentity(callingIdentity);
             data.recycle(); reply.recycle();
@@ -117,6 +239,11 @@ public final class M8EpochSupervisorService extends Service {
     @Override public IBinder onBind(Intent intent) {
         requireDiagnosticProcess();
         return endpoint;
+    }
+    @Override public void onDestroy() {
+        EpochBinding binding = armed;
+        if (binding != null) binding.revoke();
+        super.onDestroy();
     }
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         stopSelf(startId);

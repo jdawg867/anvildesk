@@ -64,6 +64,7 @@ public final class M8EpochInstrumentedTest {
     private static final class Peer implements ServiceConnection, AutoCloseable {
         final Context context;
         final M8ProcessEpoch gate;
+        final M8DiagnosticRecoveryEpoch recovery;
         final M8ProcessEpoch.Ticket ticket;
         final M8ProcessEpoch.Role role;
         final IBinder supervisor;
@@ -78,7 +79,24 @@ public final class M8EpochInstrumentedTest {
         Peer(Context context, M8ProcessEpoch gate, M8ProcessEpoch.Ticket ticket,
              M8ProcessEpoch.Role role, IBinder supervisor) {
             this.context = context; this.gate = gate; this.ticket = ticket; this.role = role;
-            this.supervisor = supervisor;
+            this.supervisor = supervisor; this.recovery = null;
+        }
+        Peer(Context context, M8DiagnosticRecoveryEpoch recovery, M8ProcessEpoch.Ticket ticket,
+             M8ProcessEpoch.Role role) {
+            this.context = context; this.gate = null; this.ticket = ticket; this.role = role;
+            this.supervisor = null; this.recovery = recovery;
+        }
+        boolean backingAllowed() {
+            return recovery == null ? gate.diagnosticBackingAllowed(ticket)
+                    : recovery.peerBackingAllowed(ticket);
+        }
+        void unavailable() {
+            if (recovery == null) gate.unavailable(ticket, role, endpoint);
+            else recovery.peerUnavailable(ticket, role, endpoint);
+        }
+        void failWatch() {
+            if (recovery == null) gate.fail(ticket);
+            else recovery.fail(ticket);
         }
 
         @Override public synchronized void onServiceConnected(ComponentName name, IBinder binder) {
@@ -87,10 +105,10 @@ public final class M8EpochInstrumentedTest {
             connected.countDown();
         }
         @Override public void onServiceDisconnected(ComponentName name) {
-            gate.unavailable(ticket, role, endpoint);
+            unavailable();
         }
         @Override public void onBindingDied(ComponentName name) {
-            gate.unavailable(ticket, role, endpoint);
+            unavailable();
             connected.countDown();
         }
         @Override public void onNullBinding(ComponentName name) {
@@ -118,17 +136,21 @@ public final class M8EpochInstrumentedTest {
             assertFalse(info.nativeAdmittedOnce);
             assertEquals(0, info.discardedUnpublishedMappings);
             assertEquals(nativeRole(), info.nativeRole);
-            assertTrue(gate.register(ticket, role, exact, incarnation));
+            assertTrue(recovery == null ? gate.register(ticket, role, exact, incarnation)
+                    : recovery.registerPeer(ticket, role, exact, incarnation));
             recipient = () -> {
-                if (gate.died(ticket, role, exact)) died.countDown();
+                boolean accepted = recovery == null ? gate.died(ticket, role, exact)
+                        : recovery.peerDied(ticket, role, exact);
+                if (accepted) died.countDown();
             };
             try {
                 exact.linkToDeath(recipient, 0);
             } catch (Exception error) {
-                gate.fail(ticket);
+                failWatch();
                 throw error;
             }
-            assertTrue(gate.watched(ticket, role, exact));
+            assertTrue(recovery == null ? gate.watched(ticket, role, exact)
+                    : recovery.watchedPeer(ticket, role, exact));
         }
 
         Info info() throws Exception {
@@ -166,7 +188,7 @@ public final class M8EpochInstrumentedTest {
             } finally { data.recycle(); reply.recycle(); }
         }
         void admit() throws Exception {
-            assertTrue(gate.diagnosticBackingAllowed(ticket));
+            assertTrue(backingAllowed());
             assertDenied(() -> admitRaw("wrong-incarnation", nativeRole(), ticket.generation(), supervisor));
             assertDenied(() -> admitRaw(incarnation, otherRole(), ticket.generation(), supervisor));
             assertDenied(() -> admitRaw(incarnation, nativeRole(), 0, supervisor));
@@ -208,7 +230,7 @@ public final class M8EpochInstrumentedTest {
             } finally { data.recycle(); reply.recycle(); }
         }
         void map(SharedMemory mem) throws Exception {
-            assertTrue(gate.diagnosticBackingAllowed(ticket));
+            assertTrue(backingAllowed());
             assertDenied(() -> mapRaw(mem, otherRole(), ticket.generation(), supervisor));
             assertDenied(() -> mapRaw(mem, nativeRole(), ticket.generation()+1, supervisor));
             assertDenied(() -> mapRaw(mem, nativeRole(), ticket.generation(), new Binder()));
@@ -390,6 +412,8 @@ public final class M8EpochInstrumentedTest {
 
     private static final class Supervisor implements ServiceConnection, AutoCloseable {
         final Context context;
+        final M8DiagnosticRecoveryEpoch recovery;
+        final M8ProcessEpoch.Ticket ticket;
         final CountDownLatch connected = new CountDownLatch(1), died = new CountDownLatch(1);
         volatile IBinder endpoint;
         IBinder.DeathRecipient recipient;
@@ -397,13 +421,21 @@ public final class M8EpochInstrumentedTest {
         int pid;
         boolean bound;
 
-        Supervisor(Context context) { this.context = context; }
+        Supervisor(Context context) { this(context, null, null); }
+        Supervisor(Context context, M8DiagnosticRecoveryEpoch recovery, M8ProcessEpoch.Ticket ticket) {
+            this.context = context; this.recovery = recovery; this.ticket = ticket;
+        }
         @Override public synchronized void onServiceConnected(ComponentName name, IBinder binder) {
             if (endpoint == null && connected.getCount() != 0) endpoint = binder;
             connected.countDown();
         }
-        @Override public void onServiceDisconnected(ComponentName name) { }
-        @Override public void onBindingDied(ComponentName name) { connected.countDown(); }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            if (recovery != null) recovery.supervisorUnavailable(ticket, endpoint);
+        }
+        @Override public void onBindingDied(ComponentName name) {
+            if (recovery != null) recovery.supervisorUnavailable(ticket, endpoint);
+            connected.countDown();
+        }
         @Override public void onNullBinding(ComponentName name) { connected.countDown(); }
 
         void bind() throws Exception {
@@ -425,19 +457,64 @@ public final class M8EpochInstrumentedTest {
                 assertTrue(pid > 0 && pid != Process.myPid());
                 assertEquals(0, reply.dataAvail());
             } finally { data.recycle(); reply.recycle(); }
-            recipient = died::countDown;
-            exact.linkToDeath(recipient, 0);
+            if (recovery != null)
+                assertTrue(recovery.registerSupervisor(ticket, exact, incarnation));
+            recipient = () -> {
+                if (recovery == null || recovery.supervisorDied(ticket, exact)) died.countDown();
+            };
+            try {
+                exact.linkToDeath(recipient, 0);
+            } catch (Exception error) {
+                if (recovery != null) recovery.fail(ticket);
+                throw error;
+            }
+            if (recovery != null) assertTrue(recovery.watchedSupervisor(ticket, exact));
         }
-        void forward(Peer peer, int operation, SharedMemory mem, IBinder observer) throws Exception {
-            assertTrue(peer.gate.diagnosticBackingAllowed(peer.ticket));
+        void armRaw(long epoch, IBinder server, String serverIncarnation,
+                    IBinder renderer, String rendererIncarnation) throws Exception {
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
                 data.writeInterfaceToken(M8EpochSupervisorService.DESCRIPTOR);
                 data.writeString(incarnation);
-                data.writeStrongBinder(peer.endpoint);
-                data.writeString(peer.incarnation);
-                data.writeInt(peer.nativeRole());
-                data.writeLong(peer.ticket.generation());
+                data.writeLong(epoch);
+                data.writeStrongBinder(server);
+                data.writeString(serverIncarnation);
+                data.writeStrongBinder(renderer);
+                data.writeString(rendererIncarnation);
+                assertTrue(endpoint.transact(M8EpochSupervisorService.ARM_EPOCH, data, reply, 0));
+                reply.readException();
+                assertEquals(0, reply.dataAvail());
+            } finally { data.recycle(); reply.recycle(); }
+        }
+        void arm(Peer server, Peer renderer) throws Exception {
+            assertSame(server.ticket, renderer.ticket);
+            assertTrue(server.backingAllowed() && renderer.backingAllowed());
+            if (recovery != null) {
+                assertSame(ticket, server.ticket);
+                assertTrue(recovery.permits(ticket, endpoint));
+            }
+            armRaw(server.ticket.generation(), server.endpoint, server.incarnation,
+                    renderer.endpoint, renderer.incarnation);
+        }
+        void forward(Peer peer, int operation, SharedMemory mem, IBinder observer) throws Exception {
+            assertTrue(peer.backingAllowed());
+            if (recovery != null) {
+                assertSame(ticket, peer.ticket);
+                assertTrue(recovery.permits(ticket, endpoint));
+            }
+            forwardRaw(peer.endpoint, peer.incarnation, peer.nativeRole(),
+                    peer.ticket.generation(), operation, mem, observer);
+        }
+        void forwardRaw(IBinder peer, String peerIncarnation, int role, long generation,
+                        int operation, SharedMemory mem, IBinder observer) throws Exception {
+            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(M8EpochSupervisorService.DESCRIPTOR);
+                data.writeString(incarnation);
+                data.writeStrongBinder(peer);
+                data.writeString(peerIncarnation);
+                data.writeInt(role);
+                data.writeLong(generation);
                 data.writeInt(operation);
                 data.writeStrongBinder(observer);
                 if (operation == M8EpochSupervisorService.MAP) data.writeTypedObject(mem, 0);
@@ -513,11 +590,13 @@ public final class M8EpochInstrumentedTest {
         return context;
     }
 
-    private static void confirmThreeProcesses(Peer server, Peer renderer, Supervisor supervisor) {
+    private static void confirmThreeProcesses(Peer server, Peer renderer, Supervisor supervisor)
+            throws Exception {
         assertNotEquals(server.pid, renderer.pid);
         assertNotEquals(server.pid, supervisor.pid);
         assertNotEquals(renderer.pid, supervisor.pid);
-        assertTrue(server.gate.diagnosticBackingAllowed(server.ticket));
+        assertTrue(server.backingAllowed() && renderer.backingAllowed());
+        supervisor.arm(server, renderer);
     }
 
     private static void supervisorLost(M8ProcessEpoch gate, M8ProcessEpoch.Ticket ticket,
@@ -650,5 +729,223 @@ public final class M8EpochInstrumentedTest {
     }
     @Test public void supervisorDeathBeforeMappingPublicationDiscardsCandidate() throws Exception {
         interruptedOperation(true);
+    }
+
+    @Test public void recoveryGateRequiresAllThreeExactDeaths() {
+        M8DiagnosticRecoveryEpoch recovery = new M8DiagnosticRecoveryEpoch();
+        M8ProcessEpoch.Ticket first = recovery.begin();
+        Object server = new Object(), renderer = new Object(), supervisor = new Object();
+        assertNotNull(first);
+        assertTrue(recovery.registerPeer(first, SERVER, server, "s1"));
+        assertTrue(recovery.watchedPeer(first, SERVER, server));
+        assertTrue(recovery.registerPeer(first, RENDERER, renderer, "r1"));
+        assertTrue(recovery.watchedPeer(first, RENDERER, renderer));
+        assertFalse(recovery.peerBackingAllowed(first));
+        assertFalse(recovery.registerSupervisor(first, server, "wrong"));
+        assertTrue(recovery.registerSupervisor(first, supervisor, "c1"));
+        assertFalse(recovery.permits(first, supervisor));
+        assertFalse(recovery.watchedSupervisor(first, new Object()));
+        assertTrue(recovery.watchedSupervisor(first, supervisor));
+        assertTrue(recovery.permits(first, supervisor));
+        assertFalse(recovery.permits(first, new Object()));
+
+        // Transport unavailability is quarantine, not supervisor death.
+        assertFalse(recovery.supervisorUnavailable(first, new Object()));
+        assertTrue(recovery.supervisorUnavailable(first, supervisor));
+        assertFalse(recovery.permits(first, supervisor));
+        assertNull(recovery.begin());
+        // Reverse failure order: even two exact peer deaths are insufficient
+        // to admit a replacement while the old supervisor is still alive.
+        assertTrue(recovery.peerDied(first, SERVER, server));
+        assertFalse(recovery.permits(first, supervisor));
+        assertNull(recovery.begin());
+        assertTrue(recovery.peerDied(first, RENDERER, renderer));
+        assertEquals(M8ProcessEpoch.Phase.RETIRED, recovery.peerPhase());
+        assertNull(recovery.begin());
+        assertFalse(recovery.supervisorDied(first, new Object()));
+        assertNull(recovery.begin());
+        assertTrue(recovery.supervisorDied(first, supervisor));
+
+        M8ProcessEpoch.Ticket next = recovery.begin();
+        assertNotNull(next);
+        assertEquals(first.generation()+1, next.generation());
+        Object s2 = new Object(), r2 = new Object(), c2 = new Object();
+        assertFalse(recovery.registerSupervisor(next, c2, "c1"));
+        assertTrue(recovery.registerSupervisor(next, c2, "c2"));
+        assertTrue(recovery.watchedSupervisor(next, c2));
+        assertFalse(recovery.peerBackingAllowed(next));
+        assertFalse(recovery.registerPeer(next, SERVER, s2, "s1"));
+        assertTrue(recovery.registerPeer(next, SERVER, s2, "s2"));
+        assertTrue(recovery.watchedPeer(next, SERVER, s2));
+        assertTrue(recovery.registerPeer(next, RENDERER, r2, "r2"));
+        assertTrue(recovery.watchedPeer(next, RENDERER, r2));
+        assertTrue(recovery.permits(next, c2));
+        assertFalse(recovery.supervisorDied(first, supervisor));
+        assertFalse(recovery.supervisorDied(next, supervisor));
+        assertFalse(recovery.peerDied(first, SERVER, server));
+        assertFalse(recovery.peerDied(next, RENDERER, renderer));
+        assertTrue(recovery.permits(next, c2));
+
+        // Supervisor-first failure also cannot turn old peers into death proof.
+        assertTrue(recovery.supervisorDied(next, c2));
+        assertFalse(recovery.permits(next, c2));
+        assertNull(recovery.begin());
+        assertTrue(recovery.peerDied(next, RENDERER, r2));
+        assertNull(recovery.begin());
+        assertTrue(recovery.peerDied(next, SERVER, s2));
+        assertNotNull(recovery.begin());
+    }
+
+    private static void retireRecoveryEpoch(M8DiagnosticRecoveryEpoch recovery,
+            M8ProcessEpoch.Ticket ticket, Supervisor supervisor, Peer server, Peer renderer)
+            throws Exception {
+        supervisor.stop();
+        supervisor.close();
+        server.awaitSupervisorDeath(true);
+        renderer.awaitSupervisorDeath(true);
+        assertFalse(recovery.permits(ticket, supervisor.endpoint));
+        assertEquals(M8ProcessEpoch.Phase.QUARANTINED, recovery.peerPhase());
+        assertNull(recovery.begin());
+        assertTrue(server.endpoint.isBinderAlive() && renderer.endpoint.isBinderAlive());
+        Info a = server.awaitQuarantine(), b = renderer.awaitQuarantine();
+        assertTrue(a.nativeAdmittedOnce && b.nativeAdmittedOnce);
+        assertEquals(ticket.generation(), a.generation);
+        assertEquals(ticket.generation(), b.generation);
+        server.retireOrphan(); server.close();
+        assertNull("one surviving peer blocks replacement", recovery.begin());
+        assertFalse(server.endpoint.isBinderAlive());
+        assertTrue(renderer.endpoint.isBinderAlive());
+        renderer.retireOrphan(); renderer.close();
+        assertFalse(renderer.endpoint.isBinderAlive());
+        assertEquals(M8ProcessEpoch.Phase.RETIRED, recovery.peerPhase());
+    }
+
+    @Test public void freshSupervisorAndPeersRecoverNewEpochAndBacking() throws Exception {
+        Context context = diagnosticContext();
+        M8DiagnosticRecoveryEpoch recovery = new M8DiagnosticRecoveryEpoch();
+        M8ProcessEpoch.Ticket first = recovery.begin();
+        assertNotNull(first);
+        try (Peer oldServer = new Peer(context, recovery, first, SERVER);
+             Peer oldRenderer = new Peer(context, recovery, first, RENDERER);
+             Supervisor oldSupervisor = new Supervisor(context, recovery, first);
+             SharedMemory old = SharedMemory.create("m8d3e-old", 4096)) {
+            oldServer.bind(); oldRenderer.bind();
+            assertFalse("no supervisor watch yet", recovery.peerBackingAllowed(first));
+            oldSupervisor.bind();
+            confirmThreeProcesses(oldServer, oldRenderer, oldSupervisor);
+            ByteBuffer oldMap = old.mapReadWrite();
+            try {
+                oldMap.putInt(0, 0x13579ace);
+                oldSupervisor.admit(oldServer); oldSupervisor.admit(oldRenderer);
+                oldSupervisor.map(oldServer, old); oldSupervisor.map(oldRenderer, old);
+                assertEquals(0x13579ace, oldServer.info().marker);
+                assertEquals(0x13579ace, oldRenderer.info().marker);
+
+                // Do not admit any replacement before exact death of all
+                // three old processes. Retain old backing in the controller.
+                retireRecoveryEpoch(recovery, first, oldSupervisor, oldServer, oldRenderer);
+                M8ProcessEpoch.Ticket next = recovery.begin();
+                assertNotNull(next);
+                assertEquals(first.generation()+1, next.generation());
+                assertFalse(recovery.registerSupervisor(next,
+                        oldSupervisor.endpoint, oldSupervisor.incarnation));
+
+                try (Peer freshServer = new Peer(context, recovery, next, SERVER);
+                     Peer freshRenderer = new Peer(context, recovery, next, RENDERER);
+                     Supervisor freshSupervisor = new Supervisor(context, recovery, next);
+                     SharedMemory fresh = SharedMemory.create("m8d3e-fresh", 4096)) {
+                    freshServer.bind(); freshRenderer.bind();
+                    assertFalse(recovery.peerBackingAllowed(next));
+                    freshSupervisor.bind();
+                    assertTrue(recovery.permits(next, freshSupervisor.endpoint));
+                    assertNotSame(oldSupervisor.endpoint, freshSupervisor.endpoint);
+                    assertNotSame(oldServer.endpoint, freshServer.endpoint);
+                    assertNotSame(oldRenderer.endpoint, freshRenderer.endpoint);
+                    String[] oldIdentities = {oldServer.incarnation, oldRenderer.incarnation,
+                            oldSupervisor.incarnation};
+                    String[] newIdentities = {freshServer.incarnation, freshRenderer.incarnation,
+                            freshSupervisor.incarnation};
+                    for (String oldIdentity : oldIdentities)
+                        for (String newIdentity : newIdentities)
+                            assertNotEquals(oldIdentity, newIdentity);
+                    assertNotEquals(freshSupervisor.incarnation, freshServer.incarnation);
+                    assertNotEquals(freshSupervisor.incarnation, freshRenderer.incarnation);
+                    assertNotEquals(freshServer.incarnation, freshRenderer.incarnation);
+
+                    // Before arm, no forward can reach an unclaimed peer.
+                    assertDenied(() -> freshSupervisor.forwardRaw(freshServer.endpoint,
+                            freshServer.incarnation, freshServer.nativeRole(), next.generation(),
+                            M8EpochSupervisorService.ADMIT, null, null));
+                    // A swapped role pair and retired endpoint cannot arm this supervisor.
+                    assertDenied(() -> freshSupervisor.armRaw(next.generation(),
+                            freshRenderer.endpoint, freshRenderer.incarnation,
+                            freshServer.endpoint, freshServer.incarnation));
+                    assertDenied(() -> freshSupervisor.armRaw(next.generation(),
+                            oldServer.endpoint, oldServer.incarnation,
+                            freshRenderer.endpoint, freshRenderer.incarnation));
+                    confirmThreeProcesses(freshServer, freshRenderer, freshSupervisor);
+                    assertDenied(() -> freshSupervisor.armRaw(next.generation(),
+                            freshServer.endpoint, freshServer.incarnation,
+                            freshRenderer.endpoint, freshRenderer.incarnation));
+
+                    // Positive but stale epochs, swapped role, stale incarnation
+                    // and stale endpoint are denied before the native claim.
+                    assertDenied(() -> freshSupervisor.forwardRaw(freshServer.endpoint,
+                            freshServer.incarnation, freshServer.nativeRole(), first.generation(),
+                            M8EpochSupervisorService.ADMIT, null, null));
+                    assertDenied(() -> freshSupervisor.forwardRaw(freshServer.endpoint,
+                            oldServer.incarnation, freshServer.nativeRole(), next.generation(),
+                            M8EpochSupervisorService.ADMIT, null, null));
+                    assertDenied(() -> freshSupervisor.forwardRaw(freshServer.endpoint,
+                            freshServer.incarnation, freshRenderer.nativeRole(), next.generation(),
+                            M8EpochSupervisorService.ADMIT, null, null));
+                    assertDenied(() -> freshSupervisor.forwardRaw(oldServer.endpoint,
+                            oldServer.incarnation, freshServer.nativeRole(), next.generation(),
+                            M8EpochSupervisorService.ADMIT, null, null));
+                    assertEquals(0, freshServer.info().nativeAdmissionAttempts);
+                    assertEquals(0, freshRenderer.info().nativeAdmissionAttempts);
+
+                    // Replaying old death observations cannot revoke the new epoch.
+                    assertFalse(recovery.supervisorDied(first, oldSupervisor.endpoint));
+                    assertFalse(recovery.supervisorDied(next, oldSupervisor.endpoint));
+                    assertFalse(recovery.peerDied(first, SERVER, oldServer.endpoint));
+                    assertFalse(recovery.peerDied(next, RENDERER, oldRenderer.endpoint));
+                    assertFalse(recovery.permits(next, oldSupervisor.endpoint));
+                    assertTrue(recovery.permits(next, freshSupervisor.endpoint));
+
+                    ByteBuffer freshMap = fresh.mapReadWrite();
+                    try {
+                        assertEquals(0, freshMap.getInt(0));
+                        freshMap.putInt(0, 0x2468bdf0);
+                        freshSupervisor.admit(freshServer); freshSupervisor.admit(freshRenderer);
+                        freshSupervisor.map(freshServer, fresh);
+                        freshSupervisor.map(freshRenderer, fresh);
+                        Info a = freshServer.info(), b = freshRenderer.info();
+                        assertTrue(a.nativeActive && b.nativeActive);
+                        assertEquals(next.generation(), a.generation);
+                        assertEquals(next.generation(), b.generation);
+                        assertEquals(next.generation(), a.nativeGeneration);
+                        assertEquals(next.generation(), b.nativeGeneration);
+                        assertEquals(0x2468bdf0, a.marker);
+                        assertEquals(0x2468bdf0, b.marker);
+                        assertEquals(0x13579ace, oldMap.getInt(0));
+
+                        // Independent live writes prove this is a separate backing,
+                        // not the old object resurfacing under a new ticket.
+                        oldMap.putInt(0, 0x11223344);
+                        assertEquals(0x2468bdf0, freshServer.info().marker);
+                        assertEquals(0x2468bdf0, freshRenderer.info().marker);
+                        freshMap.putInt(0, 0x55667788);
+                        assertEquals(0x11223344, oldMap.getInt(0));
+                        assertEquals(0x55667788, freshServer.info().marker);
+                        assertEquals(0x55667788, freshRenderer.info().marker);
+
+                        retireRecoveryEpoch(recovery, next, freshSupervisor, freshServer, freshRenderer);
+                        assertEquals(0x11223344, oldMap.getInt(0));
+                        assertEquals(0x55667788, freshMap.getInt(0));
+                    } finally { SharedMemory.unmap(freshMap); }
+                }
+            } finally { SharedMemory.unmap(oldMap); }
+        }
     }
 }

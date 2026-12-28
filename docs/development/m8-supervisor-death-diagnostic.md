@@ -42,3 +42,6 @@ The test does not prove atomic cross-process publication for every possible
 death interleaving, new supervisor startup with a fresh backing or production
 Xlorie runtime. No physical device, automatic production restart, native
 production load, renderer reconnect, direct flip or opaque import is authorized.
+
+Follow-up: [M8-10D3E fresh supervisor recovery](m8-fresh-supervisor-recovery-diagnostic.md)
+adds the replacement-epoch and backing-isolation test; the production boundary is unchanged.

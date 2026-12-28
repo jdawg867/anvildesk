@@ -1,0 +1,117 @@
+name: M8 Android two-peer process epoch diagnostic
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - '.github/workflows/m8-process-epoch.yml'
+      - 'app/build.gradle.kts'
+      - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'app/src/m8ProcessDiagnostic/**'
+      - 'app/src/m8ProcessDiagnosticTest/**'
+      - '**/M8ProcessEpoch.java'
+      - '**/M8ProcessEpochTest.java'
+  pull_request:
+    paths:
+      - '.github/workflows/m8-process-epoch.yml'
+      - 'app/build.gradle.kts'
+      - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'app/src/m8ProcessDiagnostic/**'
+      - 'app/src/m8ProcessDiagnosticTest/**'
+      - '**/M8ProcessEpoch.java'
+      - '**/M8ProcessEpochTest.java'
+
+permissions:
+  contents: read
+
+jobs:
+  android-process-epoch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Install SDK and verify sealed production boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          p=app/src/main/java/io/github/jdawg867/anvildesk/m8
+          python3 scripts/verify-m8-native-promotion-block.py \
+            app/src/main/AndroidManifest.xml "$p/M8X11ProcessService.java" \
+            "$p/M8NativeLoadingPolicy.java" scripts/verify-m8-secondary-process.py
+          gradle --no-daemon :app:testDebugUnitTest --tests '*M8ProcessEpochTest'
+          gradle --no-daemon :app:assembleDebug
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$aapt" dump xmltree app/build/outputs/apk/debug/app-debug.apk AndroidManifest.xml > "$RUNNER_TEMP/m8-normal-manifest.txt"
+          if grep -E 'M8EpochPeerService|m8d3server|m8d3renderer' "$RUNNER_TEMP/m8-normal-manifest.txt"; then
+            echo "Diagnostic peer leaked into default APK" >&2
+            exit 1
+          fi
+          echo 'M8_D3_NORMAL_MANIFEST_ISOLATION=PASS'
+      - name: Build dedicated diagnostic APK pair and inspect package identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -PanvildeskM8ProcessDiagnostic=true \
+            :app:assembleDebug :app:assembleDebugAndroidTest
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          target=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          "$aapt" dump badging "$target" | grep -F "package: name='io.github.jdawg867.anvildesk.m8processdiag'"
+          "$aapt" dump badging "$tests" | grep -F "package: name='io.github.jdawg867.anvildesk.m8processdiag.test'"
+          "$aapt" dump xmltree "$target" AndroidManifest.xml > "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F 'M8EpochPeerService$Server' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F 'M8EpochPeerService$Renderer' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F ':m8d3server' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F ':m8d3renderer' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          for apk in "$target" "$tests"; do
+            unzip -Z1 "$apk" > "$RUNNER_TEMP/$(basename "$apk").entries"
+            if grep -Ei '^lib/[^/]+/.*xlorie.*[.]so$' "$RUNNER_TEMP/$(basename "$apk").entries"; then
+              echo "Unexpected Xlorie package" >&2
+              exit 1
+            fi
+          done
+          echo 'M8_D3_DIAGNOSTIC_APK_ISOLATION=PASS'
+      - name: Confirm disposable runner and enable its KVM access
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == x86_64 ]]
+          [[ -z "$(adb devices | awk 'NR>1 && NF {print $1}')" ]]
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+      - name: Exercise exact Binder death callbacks on a hosted emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: bash scripts/run-m8-process-epoch-ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m8-d3-process-epoch-evidence
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/androidTest-results/**
+            app/build/test-results/**
+            ${{ runner.temp }}/m8-*-manifest.txt

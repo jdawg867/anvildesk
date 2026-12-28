@@ -6,7 +6,11 @@ val m8PackagingSpike = providers.gradleProperty("anvildeskM8PackagingSpike").orN
 val m8EmulatorTests = providers.gradleProperty("anvildeskM8EmulatorTests").orNull == "true"
 val m8ProductionCandidate = providers.gradleProperty("anvildeskM8ProductionCandidate").orNull == "true"
 val m8CompositeJniDiagnostic = providers.gradleProperty("anvildeskM8CompositeJniDiagnostic").orNull == "true"
+val m8ProcessDiagnostic = providers.gradleProperty("anvildeskM8ProcessDiagnostic").orNull == "true"
 val m8ArtRegistrationDiagnostic = providers.gradleProperty("anvildeskM8ArtRegistrationDiagnostic").orNull == "true"
+require(!m8ProcessDiagnostic || (!m8ArtRegistrationDiagnostic && !m8CompositeJniDiagnostic && !m8PackagingSpike && !m8ProductionCandidate && !m8EmulatorTests)) {
+    "Process ownership diagnostic requires a dedicated x86_64 debug test build"
+}
 require(!m8ArtRegistrationDiagnostic || (!m8CompositeJniDiagnostic && !m8PackagingSpike && !m8ProductionCandidate && !m8EmulatorTests)) {
     "ART registration diagnostic requires a dedicated ARM64 test-only build"
 }
@@ -60,7 +64,7 @@ android {
         versionName = "0.1.0-dev"
 
         ndk {
-            abiFilters += listOf(if (m8EmulatorTests) "x86_64" else "arm64-v8a")
+            abiFilters += listOf(if (m8EmulatorTests || m8ProcessDiagnostic) "x86_64" else "arm64-v8a")
         }
     }
 
@@ -77,6 +81,10 @@ android {
 
     buildTypes {
         getByName("debug") {
+            if (m8ProcessDiagnostic) {
+                applicationIdSuffix = ".m8processdiag"
+                versionNameSuffix = "-m8-process-diagnostic"
+            }
             if (m8PackagingSpike) {
                 applicationIdSuffix = ".m8spike"
                 versionNameSuffix = "-m8-spike"
@@ -96,6 +104,12 @@ android {
     }
 
     sourceSets.getByName("main").jniLibs.srcDir("build/generated/rootless-runtime/jniLibs")
+    if (m8ProcessDiagnostic) {
+        // Debug overlay only; neither normal nor release builds include the peers.
+        sourceSets.getByName("debug").manifest.srcFile("src/m8ProcessDiagnostic/AndroidManifest.xml")
+        sourceSets.getByName("debug").java.srcDir("src/m8ProcessDiagnostic/java")
+        sourceSets.getByName("androidTest").java.srcDir("src/m8ProcessDiagnosticTest/java")
+    }
     if (m8CompositeJniDiagnostic) {
         // Only the instrumentation APK can contain this native diagnostic.
         // Never add this path to the main source set or published APK.
@@ -132,3 +146,4 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
+

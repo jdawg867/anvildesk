@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Only the opt-in diagnostic debug variant includes these peers. -->
+        <service android:name=".m8.M8EpochPeerService$Server"
+            android:process=":m8d3server" android:exported="false" />
+        <service android:name=".m8.M8EpochPeerService$Renderer"
+            android:process=":m8d3renderer" android:exported="false" />
+    </application>
+</manifest>

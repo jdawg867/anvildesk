@@ -876,13 +876,27 @@ public final class M8EpochInstrumentedTest {
                     assertDenied(() -> freshSupervisor.forwardRaw(freshServer.endpoint,
                             freshServer.incarnation, freshServer.nativeRole(), next.generation(),
                             M8EpochSupervisorService.ADMIT, null, null));
-                    // A swapped role pair and retired endpoint cannot arm this supervisor.
+                    // A swapped role pair and either transferred retired
+                    // endpoint must produce a synchronous SecurityException,
+                    // not an unhandled Binder transaction or transport error.
                     assertDenied(() -> freshSupervisor.armRaw(next.generation(),
                             freshRenderer.endpoint, freshRenderer.incarnation,
                             freshServer.endpoint, freshServer.incarnation));
+                    assertFalse(oldServer.endpoint.isBinderAlive());
+                    assertFalse(oldRenderer.endpoint.isBinderAlive());
                     assertDenied(() -> freshSupervisor.armRaw(next.generation(),
                             oldServer.endpoint, oldServer.incarnation,
                             freshRenderer.endpoint, freshRenderer.incarnation));
+                    assertDenied(() -> freshSupervisor.armRaw(next.generation(),
+                            freshServer.endpoint, freshServer.incarnation,
+                            oldRenderer.endpoint, oldRenderer.incarnation));
+                    assertDenied(() -> freshSupervisor.armRaw(next.generation(),
+                            freshServer.endpoint, oldServer.incarnation,
+                            freshRenderer.endpoint, freshRenderer.incarnation));
+                    assertEquals(0, freshServer.info().nativeAdmissionAttempts);
+                    assertEquals(0, freshRenderer.info().nativeAdmissionAttempts);
+                    assertTrue(recovery.permits(next, freshSupervisor.endpoint));
+                    // A denied preflight must not consume the one-shot latch.
                     confirmThreeProcesses(freshServer, freshRenderer, freshSupervisor);
                     assertDenied(() -> freshSupervisor.armRaw(next.generation(),
                             freshServer.endpoint, freshServer.incarnation,
@@ -901,6 +915,9 @@ public final class M8EpochInstrumentedTest {
                             M8EpochSupervisorService.ADMIT, null, null));
                     assertDenied(() -> freshSupervisor.forwardRaw(oldServer.endpoint,
                             oldServer.incarnation, freshServer.nativeRole(), next.generation(),
+                            M8EpochSupervisorService.ADMIT, null, null));
+                    assertDenied(() -> freshSupervisor.forwardRaw(oldRenderer.endpoint,
+                            oldRenderer.incarnation, freshRenderer.nativeRole(), next.generation(),
                             M8EpochSupervisorService.ADMIT, null, null));
                     assertEquals(0, freshServer.info().nativeAdmissionAttempts);
                     assertEquals(0, freshRenderer.info().nativeAdmissionAttempts);

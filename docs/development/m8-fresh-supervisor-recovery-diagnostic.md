@@ -42,3 +42,27 @@ not a production authentication protocol. Controlled recovery in the
 hosted x86_64 emulator does not authorize production native loading,
 automatic restart, reconnect, direct flip, opaque import or physical
 ARM64 execution. No normal APK or physical handset is modified.
+
+## D3E-R1: retired Binder transport denial
+
+Both D3E hosted runs executed six cases with five passing. Their
+`freshSupervisorAndPeersRecoverNewEpochAndBacking` case failed in
+`Supervisor.armRaw` because a transferred retired peer proxy looked live
+until its INFO transaction threw `DeadObjectException`. The saved logcat
+identified `verifyFresh`, and the checked exception was not parcelable as
+a normal synchronous Binder rejection.
+
+R1 translates that nested transport failure into a `SecurityException`
+before consuming the supervisor's one-shot latch. If transport fails
+while linking death recipients after latch consumption, the partial
+candidate is revoked and the latch remains consumed. If a forwarded
+transaction loses transport, the existing armed binding is sticky-revoked.
+None of these transport outcomes is an exact death observation.
+
+The existing strict assertion still accepts only `SecurityException`.
+The recovery case now tries both exact retired peer endpoints before and
+after fresh arm, tests a stale incarnation on a live endpoint, verifies
+zero fresh native admission attempts, and requires normal fresh arm and
+mapping to succeed afterward. The six-case CI requirement is unchanged;
+the additional R1 marker is emitted only after all six pass. Physical
+ARM64 runtime and production restart remain unauthorized.

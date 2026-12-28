@@ -138,7 +138,7 @@ public final class M8EpochSupervisorService extends Service {
         return new PeerBinding(endpoint, incarnation, role);
     }
 
-    private void verifyFresh(PeerBinding peer) throws RemoteException {
+    private void verifyFresh(PeerBinding peer) {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(M8EpochPeerService.DESCRIPTOR);
@@ -160,10 +160,16 @@ public final class M8EpochSupervisorService extends Service {
                     || active != 0 || supervisorDied != 0 || quarantined != 0
                     || attempts != 0 || admitted != 0 || discarded != 0)
                 throw new SecurityException("peer is not a fresh exact diagnostic role");
+        } catch (RemoteException unavailable) {
+            // A transferred dead Binder proxy can look alive until its first
+            // transaction. Never let a nested checked exception escape this
+            // synchronous Binder protocol; return a parcelable denial instead.
+            // No epoch has been consumed and this is not a death observation.
+            throw new SecurityException("peer identity transport unavailable");
         } finally { data.recycle(); reply.recycle(); }
     }
 
-    private void arm(Parcel request) throws RemoteException {
+    private void arm(Parcel request) {
         long generation = request.readLong();
         PeerBinding server = readPeer(request, M8EpochPeerService.NATIVE_SERVER);
         PeerBinding renderer = readPeer(request, M8EpochPeerService.NATIVE_RENDERER);
@@ -185,7 +191,12 @@ public final class M8EpochSupervisorService extends Service {
             candidate.watch(renderer);
             if (!candidate.live()) throw new SecurityException("peer lost during supervisor arm");
             armed = candidate;
-        } catch (RemoteException | RuntimeException error) {
+        } catch (RemoteException unavailable) {
+            // The process latch has already been consumed. Revoke the partial
+            // candidate without reopening it or treating loss as exact death.
+            candidate.revoke();
+            throw new SecurityException("peer watch transport unavailable");
+        } catch (RuntimeException error) {
             candidate.revoke();
             throw error;
         }
@@ -193,7 +204,7 @@ public final class M8EpochSupervisorService extends Service {
 
     // The only forwarded operations are diagnostic role admission and mapping.
     // The supplied lifetime token is always this supervisor's own local Binder.
-    private void forward(Parcel request) throws RemoteException {
+    private void forward(Parcel request) {
         IBinder peer = request.readStrongBinder();
         String incarnation = request.readString();
         int role = request.readInt();
@@ -224,11 +235,18 @@ public final class M8EpochSupervisorService extends Service {
             int transaction = operation == ADMIT
                     ? (observer == null ? M8EpochPeerService.ADMIT : M8EpochPeerService.ADMIT_PAUSED)
                     : (observer == null ? M8EpochPeerService.MAP : M8EpochPeerService.MAP_PAUSED);
-            if (!peer.transact(transaction, data, reply, 0))
+            if (!peer.transact(transaction, data, reply, 0)) {
+                binding.revoked.set(true);
                 throw new SecurityException("peer rejected diagnostic transaction");
+            }
             reply.readException();
             reply.enforceNoDataAvail();
             if (!binding.live()) throw new SecurityException("peer lost during forward");
+        } catch (RemoteException unavailable) {
+            // Once armed, a transport failure is sticky revocation, never
+            // proof of death and never permission to arm another epoch.
+            binding.revoked.set(true);
+            throw new SecurityException("peer forward transport unavailable");
         } finally {
             Binder.restoreCallingIdentity(callingIdentity);
             data.recycle(); reply.recycle();

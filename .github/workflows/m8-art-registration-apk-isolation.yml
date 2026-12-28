@@ -11,6 +11,11 @@ on:
       - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationDiagnostic.java'
       - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationInstrumentedTest.java'
       - '.github/workflows/m8-art-registration-apk-isolation.yml'
+      - 'scripts/verify-m8-art-registration-test-apks.sh'
+      - 'scripts/run-m8-art-registration-samsung-instrumentation.sh'
+      - 'scripts/select-m8-art-provenance-run.sh'
+      - 'scripts/test-m8-art-provenance-selector.sh'
+      - '.github/workflows/m8-art-artifact-provenance.yml'
   pull_request:
     paths:
       - 'app/build.gradle.kts'
@@ -20,6 +25,11 @@ on:
       - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationDiagnostic.java'
       - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationInstrumentedTest.java'
       - '.github/workflows/m8-art-registration-apk-isolation.yml'
+      - 'scripts/verify-m8-art-registration-test-apks.sh'
+      - 'scripts/run-m8-art-registration-samsung-instrumentation.sh'
+      - 'scripts/select-m8-art-provenance-run.sh'
+      - 'scripts/test-m8-art-provenance-selector.sh'
+      - '.github/workflows/m8-art-artifact-provenance.yml'
   workflow_dispatch:
 
 permissions:
@@ -31,6 +41,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -62,7 +75,7 @@ jobs:
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
       - name: Confirm no device execution or production loading
         run: |
           echo 'M8_ART_DIAGNOSTIC_DEVICE_EXECUTED=false'

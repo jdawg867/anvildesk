@@ -7,13 +7,25 @@ ARTIFACT='m8-art-registration-test-apks-arm64'
 TARGET_PACKAGE='io.github.jdawg867.anvildesk.m8artdiag'
 TEST_PACKAGE="$TARGET_PACKAGE.test"
 LIB='lib/arm64-v8a/libm8-art-registration-diagnostic.so'
-[[ "$#" -eq 2 && "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9a-f]{40}$ ]] || {
-  echo 'Usage: verify-m8-art-registration-test-apks.sh RUN_ID EXPECTED_HEAD_SHA' >&2
+[[ ( "$#" -eq 2 || "$#" -eq 3 ) && "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9a-f]{40}$ ]] || {
+  echo 'Usage: verify-m8-art-registration-test-apks.sh RUN_ID EXPECTED_HEAD_SHA [--ci-push]' >&2
   exit 2
 }
 RUN_ID="$1"
 EXPECTED_SHA="$2"
-for cmd in gh unzip readelf mktemp find grep; do
+CI_PUSH=false
+if [[ "$#" -eq 3 ]]; then
+  [[ "$3" == --ci-push &&
+     ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+     ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == "$REPO" &&
+     ${GITHUB_REF:-} == refs/heads/feature/android-x11-display-input &&
+     ${GITHUB_SHA:-} == "$EXPECTED_SHA" ]] || {
+    echo 'STOP: push provenance only allowed on its exact hosted CI revision' >&2
+    exit 1
+  }
+  CI_PUSH=true
+fi
+for cmd in gh unzip readelf mktemp grep sha256sum; do
   command -v "$cmd" >/dev/null || { echo "STOP: missing $cmd" >&2; exit 1; }
 done
 # SDK path may be unset on Ubuntu even when build-tools are installed.
@@ -38,13 +50,21 @@ meta="$(gh api "repos/$REPO/actions/runs/$RUN_ID" \
   --jq '[.head_sha,.conclusion,.head_branch,.event,.workflow_id] | @tsv')"
 expected_pr="$(printf '%s\tsuccess\tfeature/android-x11-display-input\tpull_request\t420367785' "$EXPECTED_SHA")"
 expected_dispatch="$(printf '%s\tsuccess\tfeature/android-x11-display-input\tworkflow_dispatch\t420367785' "$EXPECTED_SHA")"
-[[ "$meta" == "$expected_pr" || "$meta" == "$expected_dispatch" ]] || {
-  echo 'STOP: CI run SHA/branch/conclusion/event/workflow mismatch' >&2
-  exit 1
-}
+expected_push="$(printf '%s\tsuccess\tfeature/android-x11-display-input\tpush\t420367785' "$EXPECTED_SHA")"
+if [[ "$CI_PUSH" == true ]]; then
+  [[ "$meta" == "$expected_push" ]] || {
+    echo 'STOP: hosted push run provenance mismatch' >&2
+    exit 1
+  }
+else
+  [[ "$meta" == "$expected_pr" || "$meta" == "$expected_dispatch" ]] || {
+    echo 'STOP: CI run SHA/branch/conclusion/event/workflow mismatch' >&2
+    exit 1
+  }
+fi
 artifact_info="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
   --jq ".artifacts[] | select(.name == \"$ARTIFACT\") | [.id,.digest,.expired,.workflow_run.head_sha] | @tsv")"
-[[ -n "$artifact_info" ]] || { echo 'STOP: diagnostic artifact not found' >&2; exit 1; }
+[[ -n "$artifact_info" && "$artifact_info" != *$'\n'* ]] || { echo 'STOP: diagnostic artifact missing or ambiguous' >&2; exit 1; }
 IFS=$'\t' read -r artifact_id artifact_digest artifact_expired artifact_sha <<< "$artifact_info"
 [[ "$artifact_id" =~ ^[0-9]+$ && "$artifact_digest" =~ ^sha256:[0-9a-f]{64}$ && \
    "$artifact_expired" == false && "$artifact_sha" == "$EXPECTED_SHA" ]] || {
@@ -53,16 +73,25 @@ IFS=$'\t' read -r artifact_id artifact_digest artifact_expired artifact_sha <<< 
 }
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
-gh run download "$RUN_ID" --repo "$REPO" --name "$ARTIFACT" --dir "$tmp"
-mapfile -d '' -t targets < <(find "$tmp" -type f -name 'app-debug.apk' -print0)
-mapfile -d '' -t tests < <(find "$tmp" -type f -name 'app-debug-androidTest.apk' -print0)
+# Download the exact authenticated artifact ID, verify the actual archive
+# bytes against GitHub's digest, and extract only the two expected APK entries.
+gh api "repos/$REPO/actions/artifacts/$artifact_id/zip" > "$tmp/artifact.zip"
+printf '%s  %s\n' "${artifact_digest#sha256:}" "$tmp/artifact.zip" | sha256sum -c -
+echo 'M8_ART_DIAGNOSTIC_ARCHIVE_SHA256=PASS'
+unzip -tqq "$tmp/artifact.zip"
+unzip -Z1 "$tmp/artifact.zip" > "$tmp/artifact-entries.txt"
+mapfile -t targets < <(grep -E '(^|/)app-debug[.]apk$' "$tmp/artifact-entries.txt")
+mapfile -t tests < <(grep -E '(^|/)app-debug-androidTest[.]apk$' "$tmp/artifact-entries.txt")
 [[ "${#targets[@]}" -eq 1 && "${#tests[@]}" -eq 1 ]] || {
   echo 'STOP: expected exactly one target/test APK pair' >&2
   exit 1
 }
-TARGET="${targets[0]}"
-TEST="${tests[0]}"
-[[ ! -L "$TARGET" && ! -L "$TEST" ]] || exit 1
+[[ "${targets[0]}" =~ ^[a-zA-Z0-9_./-]+$ &&
+   "${tests[0]}" =~ ^[a-zA-Z0-9_./-]+$ ]] || exit 1
+TARGET="$tmp/app-debug.apk"
+TEST="$tmp/app-debug-androidTest.apk"
+unzip -p "$tmp/artifact.zip" "${targets[0]}" > "$TARGET"
+unzip -p "$tmp/artifact.zip" "${tests[0]}" > "$TEST"
 unzip -tqq "$TARGET"
 unzip -tqq "$TEST"
 [[ "$("$AAPT" dump badging "$TARGET" | grep -F "package: name='$TARGET_PACKAGE'" | wc -l)" -eq 1 ]] || exit 1

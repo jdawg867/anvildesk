@@ -7,9 +7,17 @@ val m8EmulatorTests = providers.gradleProperty("anvildeskM8EmulatorTests").orNul
 val m8ProductionCandidate = providers.gradleProperty("anvildeskM8ProductionCandidate").orNull == "true"
 val m8CompositeJniDiagnostic = providers.gradleProperty("anvildeskM8CompositeJniDiagnostic").orNull == "true"
 val m8ProcessDiagnostic = providers.gradleProperty("anvildeskM8ProcessDiagnostic").orNull == "true"
+val m8ProcessDiagnosticAbiOverride = providers.gradleProperty("anvildeskM8ProcessDiagnosticAbi").orNull
+val m8ProcessDiagnosticAbi = m8ProcessDiagnosticAbiOverride ?: "x86_64"
+require(m8ProcessDiagnosticAbiOverride == null || m8ProcessDiagnostic) {
+    "Process diagnostic ABI override requires anvildeskM8ProcessDiagnostic=true"
+}
+require(m8ProcessDiagnosticAbi in setOf("x86_64", "arm64-v8a")) {
+    "Unsupported process diagnostic ABI: $m8ProcessDiagnosticAbi"
+}
 val m8ArtRegistrationDiagnostic = providers.gradleProperty("anvildeskM8ArtRegistrationDiagnostic").orNull == "true"
 require(!m8ProcessDiagnostic || (!m8ArtRegistrationDiagnostic && !m8CompositeJniDiagnostic && !m8PackagingSpike && !m8ProductionCandidate && !m8EmulatorTests)) {
-    "Process ownership diagnostic requires a dedicated x86_64 debug test build"
+    "Process ownership diagnostic requires a dedicated debug test build"
 }
 require(!m8ArtRegistrationDiagnostic || (!m8CompositeJniDiagnostic && !m8PackagingSpike && !m8ProductionCandidate && !m8EmulatorTests)) {
     "ART registration diagnostic requires a dedicated ARM64 test-only build"
@@ -64,7 +72,10 @@ android {
         versionName = "0.1.0-dev"
 
         ndk {
-            abiFilters += listOf(if (m8EmulatorTests || m8ProcessDiagnostic) "x86_64" else "arm64-v8a")
+            abiFilters += listOf(
+                if (m8ProcessDiagnostic) m8ProcessDiagnosticAbi
+                else if (m8EmulatorTests) "x86_64" else "arm64-v8a"
+            )
         }
     }
 
@@ -84,6 +95,10 @@ android {
             if (m8ProcessDiagnostic) {
                 applicationIdSuffix = ".m8processdiag"
                 versionNameSuffix = "-m8-process-diagnostic"
+                // Only the ARM64 device artifact is explicitly test-only.
+                // Preserve the existing hosted-emulator installation semantics.
+                manifestPlaceholders["m8ProcessDiagnosticTestOnly"] =
+                    (m8ProcessDiagnosticAbi == "arm64-v8a").toString()
             }
             if (m8PackagingSpike) {
                 applicationIdSuffix = ".m8spike"
@@ -113,6 +128,11 @@ android {
             "build/generated/m8-epoch-role-diagnostic/debug/jniLibs"
         )
         sourceSets.getByName("androidTest").java.srcDir("src/m8ProcessDiagnosticTest/java")
+        if (m8ProcessDiagnosticAbi == "arm64-v8a") {
+            sourceSets.getByName("androidTest").manifest.srcFile(
+                "src/m8ProcessDiagnosticTest/AndroidManifest.xml"
+            )
+        }
     }
     if (m8CompositeJniDiagnostic) {
         // Only the instrumentation APK can contain this native diagnostic.

@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+    <application android:testOnly="${m8ProcessDiagnosticTestOnly}">
         <!-- Only the opt-in diagnostic debug variant includes these peers. -->
         <service android:name=".m8.M8EpochPeerService$Server"
             android:process=":m8d3server" android:exported="false" />

@@ -1,0 +1,75 @@
+name: M8 ARM64 process epoch diagnostic packaging
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - '.github/workflows/m8-process-epoch-arm64.yml'
+      - 'app/build.gradle.kts'
+      - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/main/java/**/m8/**'
+      - 'app/src/m8ProcessDiagnostic/**'
+      - 'app/src/m8ProcessDiagnosticTest/**'
+      - 'scripts/build-m8-epoch-role-diagnostic.sh'
+      - 'scripts/package-m8-process-epoch-arm64.sh'
+      - 'scripts/verify-m8-process-epoch-arm64-package.py'
+      - 'scripts/verify-m8-native-promotion-block.py'
+      - 'scripts/verify-m8-secondary-process.py'
+      - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'scripts/m8-lorie-process-role.*'
+      - 'scripts/m8-epoch-role-diagnostic*'
+  pull_request:
+    paths:
+      - '.github/workflows/m8-process-epoch-arm64.yml'
+      - 'app/build.gradle.kts'
+      - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/main/java/**/m8/**'
+      - 'app/src/m8ProcessDiagnostic/**'
+      - 'app/src/m8ProcessDiagnosticTest/**'
+      - 'scripts/build-m8-epoch-role-diagnostic.sh'
+      - 'scripts/package-m8-process-epoch-arm64.sh'
+      - 'scripts/verify-m8-process-epoch-arm64-package.py'
+      - 'scripts/verify-m8-native-promotion-block.py'
+      - 'scripts/verify-m8-secondary-process.py'
+      - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'scripts/m8-lorie-process-role.*'
+      - 'scripts/m8-epoch-role-diagnostic*'
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-diagnostic-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Install pinned Android SDK and NDK
+        shell: bash
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+      - name: Build and verify isolated ARM64 test-only APK pair
+        shell: bash
+        env:
+          M8_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/package-m8-process-epoch-arm64.sh
+      - name: Upload exact checked ARM64 diagnostic pair and provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-d3f-arm64-process-epoch-package
+          retention-days: 14
+          if-no-files-found: error
+          path: ${{ runner.temp }}/m8-d3f-arm64/

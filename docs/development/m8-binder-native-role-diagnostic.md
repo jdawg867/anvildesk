@@ -43,3 +43,6 @@ two-peer startup, or supervisor-death race coverage. No production JNI
 registration, X server start, renderer initialization, Xlorie load, automatic
 restart, reconnect, opaque import or direct flip is authorized. An emulator
 pass does not certify those behaviors or physical ARM64 device execution.
+
+Follow-up: [M8-10D3D supervisor death diagnostic](m8-supervisor-death-diagnostic.md)
+adds controlled real supervisor-death cases while retaining this boundary.

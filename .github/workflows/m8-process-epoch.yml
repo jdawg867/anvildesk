@@ -65,7 +65,7 @@ jobs:
           gradle --no-daemon :app:assembleDebug
           aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
           "$aapt" dump xmltree app/build/outputs/apk/debug/app-debug.apk AndroidManifest.xml > "$RUNNER_TEMP/m8-normal-manifest.txt"
-          if grep -E 'M8EpochPeerService|m8d3server|m8d3renderer' "$RUNNER_TEMP/m8-normal-manifest.txt"; then
+          if grep -E 'M8EpochPeerService|M8EpochSupervisorService|m8d3server|m8d3renderer|m8d3supervisor' "$RUNNER_TEMP/m8-normal-manifest.txt"; then
             echo "Diagnostic peer leaked into default APK" >&2
             exit 1
           fi
@@ -103,6 +103,27 @@ jobs:
           grep -F 'M8EpochPeerService$Renderer' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
           grep -F ':m8d3server' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
           grep -F ':m8d3renderer' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F 'M8EpochSupervisorService' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F ':m8d3supervisor' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          # Scope the third service to the private diagnostic process.
+          python3 - "$RUNNER_TEMP/m8-diagnostic-manifest.txt" <<'PY'
+          from pathlib import Path
+          import sys
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          hits = [i for i, line in enumerate(lines) if 'M8EpochSupervisorService' in line and 'android:name' in line]
+          assert len(hits) == 1
+          i = hits[0]
+          lo = i
+          while lo > 0 and 'E: service' not in lines[lo]:
+              lo -= 1
+          hi = i + 1
+          while hi < len(lines) and 'E: ' not in lines[hi]:
+              hi += 1
+          block = '\n'.join(lines[lo:hi])
+          assert 'E: service' in block and ':m8d3supervisor' in block
+          assert 'android:exported' in block and '(type 0x12)0x0' in block
+          print('M8_D3D_SUPERVISOR_MANIFEST_ISOLATION=PASS')
+          PY
           for apk in "$target" "$tests"; do
             unzip -Z1 "$apk" > "$RUNNER_TEMP/$(basename "$apk").entries"
             if grep -Ei '^lib/[^/]+/.*xlorie.*[.]so$' "$RUNNER_TEMP/$(basename "$apk").entries"; then
@@ -129,7 +150,7 @@ jobs:
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod u+rw /dev/kvm
-      - name: Exercise Binder-to-native epoch ownership on a hosted emulator
+      - name: Exercise Binder-to-native ownership and real supervisor death on a hosted emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

@@ -5,5 +5,7 @@
             android:process=":m8d3server" android:exported="false" />
         <service android:name=".m8.M8EpochPeerService$Renderer"
             android:process=":m8d3renderer" android:exported="false" />
+        <service android:name=".m8.M8EpochSupervisorService"
+            android:process=":m8d3supervisor" android:exported="false" />
     </application>
 </manifest>

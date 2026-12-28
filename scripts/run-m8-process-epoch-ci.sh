@@ -15,13 +15,26 @@ ANDROID_SERIAL=emulator-5554 gradle --no-daemon -PanvildeskM8ProcessDiagnostic=t
 python3 - <<'PY'
 from pathlib import Path
 import xml.etree.ElementTree as ET
-matches = []
+expected = {
+    'twoPeersMustDieBeforeFreshMapping',
+    'supervisorDeathRevokesLivePeers',
+    'supervisorDeathBeforeNativeClaimDeniesAdmission',
+    'supervisorDeathBeforeMappingPublicationDiscardsCandidate',
+}
+matches = {}
 for result in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
     for case in ET.parse(result).iter('testcase'):
-        if case.get('classname') == 'io.github.jdawg867.anvildesk.m8.M8EpochInstrumentedTest' and case.get('name') == 'twoPeersMustDieBeforeFreshMapping':
-            matches.append(case)
-assert len(matches) == 1, 'expected one exact instrumentation testcase'
-assert not any(matches[0].find(tag) is not None for tag in ('failure', 'error', 'skipped'))
+        if case.get('classname') != 'io.github.jdawg867.anvildesk.m8.M8EpochInstrumentedTest':
+            continue
+        name = case.get('name')
+        assert name in expected and name not in matches, f'unexpected/duplicate test case: {name}'
+        assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped')), name
+        matches[name] = case
+assert set(matches) == expected, f'missing exact instrumentation cases: {expected-set(matches)}'
+print('M8_D3D_EXACT_SUPERVISOR_TOKEN_DEATH_AND_NATIVE_REVOCATION=PASS')
+print('M8_D3D_INTERRUPTED_ADMISSION_BEFORE_CLAIM=PASS')
+print('M8_D3D_INTERRUPTED_MAP_CANDIDATE_DISCARDED=PASS')
+print('M8_D3D_ORPHAN_REAP_REQUIRES_EXACT_DEATH=PASS')
 print('M8_D3_ANDROID_TWO_PEER_EPOCH_RUNTIME=PASS')
 print('M8_D3C_ANDROID_BINDER_NATIVE_ROLE_RUNTIME=PASS')
 print('M8_D3C_TWO_PEER_QUARANTINE_AND_FRESH_EPOCH=PASS')

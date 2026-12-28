@@ -108,6 +108,10 @@ android {
         // Debug overlay only; neither normal nor release builds include the peers.
         sourceSets.getByName("debug").manifest.srcFile("src/m8ProcessDiagnostic/AndroidManifest.xml")
         sourceSets.getByName("debug").java.srcDir("src/m8ProcessDiagnostic/java")
+        // Only the dedicated debug target's separate peers need this library.
+        sourceSets.getByName("debug").jniLibs.srcDir(
+            "build/generated/m8-epoch-role-diagnostic/debug/jniLibs"
+        )
         sourceSets.getByName("androidTest").java.srcDir("src/m8ProcessDiagnosticTest/java")
     }
     if (m8CompositeJniDiagnostic) {
@@ -130,6 +134,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            if (m8ProcessDiagnostic) {
+                keepDebugSymbols += "**/libm8_epoch_role_diag.so"
+            }
         }
     }
 

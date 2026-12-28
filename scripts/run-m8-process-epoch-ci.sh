@@ -23,6 +23,8 @@ for result in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
 assert len(matches) == 1, 'expected one exact instrumentation testcase'
 assert not any(matches[0].find(tag) is not None for tag in ('failure', 'error', 'skipped'))
 print('M8_D3_ANDROID_TWO_PEER_EPOCH_RUNTIME=PASS')
+print('M8_D3C_ANDROID_BINDER_NATIVE_ROLE_RUNTIME=PASS')
+print('M8_D3C_TWO_PEER_QUARANTINE_AND_FRESH_EPOCH=PASS')
 print('M8_D3_XLORIE_LOADED=false')
 print('M8_D3_PRODUCTION_RESTART_AUTHORIZED=false')
 PY

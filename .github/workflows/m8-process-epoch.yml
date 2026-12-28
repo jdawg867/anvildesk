@@ -8,6 +8,10 @@ on:
       - '.github/workflows/m8-process-epoch.yml'
       - 'app/build.gradle.kts'
       - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'scripts/build-m8-epoch-role-diagnostic.sh'
+      - 'scripts/m8-lorie-process-role.*'
+      - 'scripts/m8-epoch-role-diagnostic*'
+      - 'scripts/test-m8-epoch-role-diagnostic.c'
       - 'app/src/m8ProcessDiagnostic/**'
       - 'app/src/m8ProcessDiagnosticTest/**'
       - '**/M8ProcessEpoch.java'
@@ -17,6 +21,10 @@ on:
       - '.github/workflows/m8-process-epoch.yml'
       - 'app/build.gradle.kts'
       - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'scripts/build-m8-epoch-role-diagnostic.sh'
+      - 'scripts/m8-lorie-process-role.*'
+      - 'scripts/m8-epoch-role-diagnostic*'
+      - 'scripts/test-m8-epoch-role-diagnostic.c'
       - 'app/src/m8ProcessDiagnostic/**'
       - 'app/src/m8ProcessDiagnosticTest/**'
       - '**/M8ProcessEpoch.java'
@@ -48,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
           p=app/src/main/java/io/github/jdawg867/anvildesk/m8
           python3 scripts/verify-m8-native-promotion-block.py \
             app/src/main/AndroidManifest.xml "$p/M8X11ProcessService.java" \
@@ -61,7 +69,24 @@ jobs:
             echo "Diagnostic peer leaked into default APK" >&2
             exit 1
           fi
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/m8-normal-apk.entries"
+          if grep -Ei 'm8_epoch_role_diag|xlorie.*[.]so$' "$RUNNER_TEMP/m8-normal-apk.entries"; then
+            echo "Unexpected diagnostic/native candidate in normal APK" >&2
+            exit 1
+          fi
           echo 'M8_D3_NORMAL_MANIFEST_ISOLATION=PASS'
+      - name: Verify native epoch bridge on host and build isolated diagnostic JNI
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -std=gnu11 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined \
+            -fno-sanitize-recover=all -fno-pie -no-pie \
+            scripts/m8-lorie-process-role.c scripts/m8-epoch-role-diagnostic.c \
+            scripts/test-m8-epoch-role-diagnostic.c -o "$RUNNER_TEMP/m8-d3c-host"
+          ASAN_OPTIONS=detect_leaks=0 timeout 20s "$RUNNER_TEMP/m8-d3c-host" | tee "$RUNNER_TEMP/m8-d3c-host.txt"
+          grep -Fx 'M8_D3C_NATIVE_EPOCH_ROLE_EXCLUSIVITY=PASS' "$RUNNER_TEMP/m8-d3c-host.txt"
+          bash scripts/build-m8-epoch-role-diagnostic.sh | tee "$RUNNER_TEMP/m8-d3c-elf.txt"
+          grep -Fx 'M8_D3C_DIAGNOSTIC_JNI_ELF_ISOLATION=PASS' "$RUNNER_TEMP/m8-d3c-elf.txt"
       - name: Build dedicated diagnostic APK pair and inspect package identities
         shell: bash
         run: |
@@ -85,7 +110,16 @@ jobs:
               exit 1
             fi
           done
+          grep -Fx 'lib/x86_64/libm8_epoch_role_diag.so' "$RUNNER_TEMP/$(basename "$target").entries"
+          test "$(grep -c 'libm8_epoch_role_diag[.]so$' "$RUNNER_TEMP/$(basename "$target").entries")" = 1
+          if grep -F 'libm8_epoch_role_diag.so' "$RUNNER_TEMP/$(basename "$tests").entries"; then
+            echo "Diagnostic bridge must live only in the opt-in peer target" >&2
+            exit 1
+          fi
+          unzip -p "$target" lib/x86_64/libm8_epoch_role_diag.so > "$RUNNER_TEMP/m8-d3c-apk.so"
+          cmp "$RUNNER_TEMP/m8-d3c-apk.so" app/build/generated/m8-epoch-role-diagnostic/debug/jniLibs/x86_64/libm8_epoch_role_diag.so
           echo 'M8_D3_DIAGNOSTIC_APK_ISOLATION=PASS'
+          echo 'M8_D3C_DIAGNOSTIC_APK_NATIVE_ISOLATION=PASS'
       - name: Confirm disposable runner and enable its KVM access
         shell: bash
         run: |
@@ -95,7 +129,7 @@ jobs:
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           sudo chmod u+rw /dev/kvm
-      - name: Exercise exact Binder death callbacks on a hosted emulator
+      - name: Exercise Binder-to-native epoch ownership on a hosted emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -115,3 +149,5 @@ jobs:
             app/build/outputs/androidTest-results/**
             app/build/test-results/**
             ${{ runner.temp }}/m8-*-manifest.txt
+            ${{ runner.temp }}/m8-d3c-host.txt
+            ${{ runner.temp }}/m8-d3c-elf.txt

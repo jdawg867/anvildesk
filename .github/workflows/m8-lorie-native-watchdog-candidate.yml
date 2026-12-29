@@ -87,6 +87,8 @@ on:
       - 'docs/development/m8-lorie-bootstrap-boundary-candidate.md'
       - 'scripts/audit-m8-lorie-loader-roots.py'
       - 'docs/development/m8-lorie-loader-root-review.md'
+      - 'scripts/audit-m8-lorie-constructor-effects.py'
+      - 'docs/development/m8-lorie-constructor-effects-review.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   pull_request:
     paths:
@@ -173,6 +175,8 @@ on:
       - 'docs/development/m8-lorie-bootstrap-boundary-candidate.md'
       - 'scripts/audit-m8-lorie-loader-roots.py'
       - 'docs/development/m8-lorie-loader-root-review.md'
+      - 'scripts/audit-m8-lorie-constructor-effects.py'
+      - 'docs/development/m8-lorie-constructor-effects-review.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   workflow_dispatch:
 
@@ -896,5 +900,43 @@ jobs:
         with:
           name: m8-d4b-loader-root-static-evidence
           path: m8-d4b-evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: D4C audit exact constructor side effects and source pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cpp=upstream/lorie/src/main/cpp/lorie
+          mapfile -t libs < <(find "$build" -type f -name libXlorie.so)
+          [[ "${#libs[@]}" -eq 1 ]]
+          mkdir -p m8-d4c-evidence
+          python3 scripts/audit-m8-lorie-constructor-effects.py review m8-d4b-evidence m8-d4a-evidence "$cpp/workqueue.cpp" "$cpp/shm/shmem.c" "$cpp/m8-lorie-server-connection.h" m8-d4c-evidence | tee m8-d4c-evidence/review.txt
+          grep -Fx 'baseline M8_D4C_NEGATIVE_CONTROLS=7' m8-d4c-evidence/review.txt
+          grep -Fx 'candidate M8_D4C_NEGATIVE_CONTROLS=7' m8-d4c-evidence/review.txt
+          grep -Fx 'M8_D4C_SOURCE_PIN_NEGATIVE_CONTROLS=3' m8-d4c-evidence/review.txt
+          grep -Fx 'M8_D4C_PROJECT_OWNED_INITIALIZER_ROOTS=3' m8-d4c-evidence/review.txt
+          grep -Fx 'M8_D4C_LOAD_ADMISSION=BLOCKED_REVIEW_REQUIRED' m8-d4c-evidence/review.txt
+          python3 scripts/audit-m8-lorie-constructor-effects.py capture m8-d4c-evidence "${libs[0]}" "$llvm" "$cpp/cmdentrypoint.cpp" | tee m8-d4c-evidence/callees.txt
+          grep -Fx 'M8_D4C_SERVER_DESTRUCTOR_BODY_RET_ONLY=PASS' m8-d4c-evidence/callees.txt
+          grep -Fx 'M8_D4C_LOCAL_CALLEES_CAPTURED=4' m8-d4c-evidence/callees.txt
+          {
+            echo "GIT_HEAD=$(git rev-parse HEAD)"
+            echo 'ABI=arm64-v8a'
+            echo 'M8_D4C_STATIC_CONSTRUCTOR_EFFECT_REVIEW=PASS'
+            echo 'M8_D4C_CONSTRUCTOR_SIDE_EFFECTS_CONTAINED=false'
+            echo 'M8_D4C_RUNTIME_CALLEE_SAFETY_VERIFIED=false'
+            echo 'M8_D4C_TRANSITIVE_DEVICE_DEPENDENCY_CLOSURE_VERIFIED=false'
+            echo 'M8_D4C_REAL_XLORIE_LOADED=false'
+            echo 'M8_D4C_REAL_XLORIE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4C_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4C_PRODUCTION_RESTART_AUTHORIZED=false'
+          } | tee m8-d4c-evidence/result.txt
+      - name: Upload D4C constructor effect reports only
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-d4c-constructor-effects-static-evidence
+          path: m8-d4c-evidence/
           if-no-files-found: error
           retention-days: 14

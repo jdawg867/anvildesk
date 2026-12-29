@@ -79,6 +79,12 @@ on:
       - 'scripts/m8-lorie-process-role.c'
       - 'scripts/test-m8-lorie-process-role.c'
       - 'scripts/patch-m8-lorie-process-role-candidate.py'
+      - 'scripts/m8-lorie-bootstrap-boundary.h'
+      - 'scripts/m8-lorie-bootstrap-boundary.c'
+      - 'scripts/test-m8-lorie-bootstrap-boundary.c'
+      - 'scripts/patch-m8-lorie-bootstrap-candidate.py'
+      - 'scripts/audit-m8-lorie-bootstrap-elf.py'
+      - 'docs/development/m8-lorie-bootstrap-boundary-candidate.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   pull_request:
     paths:
@@ -157,6 +163,12 @@ on:
       - 'scripts/m8-lorie-process-role.c'
       - 'scripts/test-m8-lorie-process-role.c'
       - 'scripts/patch-m8-lorie-process-role-candidate.py'
+      - 'scripts/m8-lorie-bootstrap-boundary.h'
+      - 'scripts/m8-lorie-bootstrap-boundary.c'
+      - 'scripts/test-m8-lorie-bootstrap-boundary.c'
+      - 'scripts/patch-m8-lorie-bootstrap-candidate.py'
+      - 'scripts/audit-m8-lorie-bootstrap-elf.py'
+      - 'docs/development/m8-lorie-bootstrap-boundary-candidate.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   workflow_dispatch:
 
@@ -298,6 +310,15 @@ jobs:
             grep -Fx "$gate=PASS" "$RUNNER_TEMP/m8-role-host.txt"
           done
           echo 'M8_D3B_HOST_PROCESS_ROLE=PASS'
+      - name: Verify private one-shot registration bootstrap model
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -std=gnu11 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie scripts/m8-lorie-process-role.c scripts/m8-lorie-bootstrap-boundary.c scripts/test-m8-lorie-bootstrap-boundary.c -o "$RUNNER_TEMP/m8-bootstrap-test"
+          ASAN_OPTIONS=detect_leaks=0 timeout 20s "$RUNNER_TEMP/m8-bootstrap-test" | tee "$RUNNER_TEMP/m8-bootstrap-host.txt"
+          for gate in M8_D4A_HOST_PRIVATE_BOOTSTRAP_ONE_SHOT M8_D4A_HOST_PARTIAL_REGISTRATION_START_DENIAL M8_D4A_HOST_EXACT_ROLE_AND_FORK_DENIAL; do
+            grep -Fx "$gate=PASS" "$RUNNER_TEMP/m8-bootstrap-host.txt"
+          done
   arm64-native-watchdog-link-only:
     needs: split-retirement-host
     runs-on: ubuntu-24.04
@@ -598,6 +619,8 @@ jobs:
         run: |
           set -euo pipefail
           cpp=upstream/lorie/src/main/cpp
+          mkdir "$RUNNER_TEMP/m8-d4a-pre-role"
+          cp "$cpp/lorie/cmdentrypoint.cpp" "$cpp/lorie/activity.cpp" "$cpp/lorie/lorie.h" "$cpp/recipes/xserver.cmake" "$RUNNER_TEMP/m8-d4a-pre-role/"
           cp scripts/m8-lorie-process-role.h scripts/m8-lorie-process-role.c "$cpp/lorie/"
           python3 scripts/patch-m8-lorie-process-role-candidate.py "$cpp/lorie/cmdentrypoint.cpp" "$cpp/lorie/activity.cpp" "$cpp/lorie/lorie.h" "$cpp/recipes/xserver.cmake" | tee m8-process-role.txt
           for gate in M8_D3B_ACTUAL_JNI_ROLE_PARTITION_SOURCE M8_D3B_ACTUAL_SERVER_ENTRY_OWNERSHIP_SOURCE M8_D3B_ACTUAL_RENDERER_ENTRY_OWNERSHIP_SOURCE M8_D3B_ROLE_SOURCE_DRIFT_NEGATIVE_CONTROLS; do
@@ -734,3 +757,96 @@ jobs:
           echo 'M8_GPU_RETIREMENT_VERIFIED=false'
           echo 'M8_LORIE_CALLBACK_MIGRATION_VERIFIED=false'
           echo 'M8_NATIVE_LOAD_AUTHORIZED=false'
+      - name: Preserve baseline ELF inventory without loading
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mapfile -t libs < <(find "$build" -type f -name libXlorie.so)
+          [[ "${#libs[@]}" -eq 1 ]]
+          mkdir -p m8-d4a-evidence
+          python3 scripts/audit-m8-lorie-bootstrap-elf.py selftest | tee m8-d4a-evidence/loader-negative-controls.txt
+          grep -Fx 'M8_D4A_LOADER_COMPARISON_NEGATIVE_CONTROL_COUNT=7' m8-d4a-evidence/loader-negative-controls.txt
+          python3 scripts/audit-m8-lorie-bootstrap-elf.py inventory "${libs[0]}" "$llvm" m8-d4a-evidence/baseline | tee m8-d4a-evidence/baseline-inventory.txt
+          for report in onload-disassembly exports dynamic link-command; do
+            cp "m8-link-evidence/$report.txt" "m8-d4a-evidence/baseline-$report.txt"
+          done
+      - name: Link the private unreachable D4A registration boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp
+          cp scripts/m8-lorie-bootstrap-boundary.h scripts/m8-lorie-bootstrap-boundary.c "$cpp/lorie/"
+          python3 scripts/patch-m8-lorie-bootstrap-candidate.py "$RUNNER_TEMP/m8-d4a-pre-role" "$cpp/lorie/cmdentrypoint.cpp" "$cpp/lorie/activity.cpp" "$cpp/lorie/lorie.h" "$cpp/recipes/xserver.cmake" | tee m8-d4a-evidence/source.txt
+          for gate in M8_D4A_EXACT_PRIVATE_BOOTSTRAP_ROOT_SOURCE M8_D4A_SERVER_RENDERER_BEGIN_AFTER_REGISTRATION_SOURCE M8_D4A_SOURCE_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-d4a-evidence/source.txt
+          done
+          grep -Fx 'M8_D4A_SOURCE_DRIFT_NEGATIVE_CONTROL_COUNT=8' m8-d4a-evidence/source.txt
+          git -C upstream diff --check
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          cmake --build "$build" --target Xlorie --parallel 4
+      - name: Verify hidden bootstrap linkage and denied exported loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          bash scripts/verify-m8-lorie-link-candidate.sh "$build" "$ndk" | tee m8-d4a-evidence/candidate-link-verification.txt
+          grep -F 'm8CompileOnlyBootstrap(' m8-link-evidence/defined.txt
+          for symbol in once ready; do
+            grep -E " [tT] m8_lorie_bootstrap_${symbol}$" m8-link-evidence/defined.txt
+          done
+          if grep -E 'm8CompileOnlyBootstrap|m8CompileOnlyRegister|m8_lorie_bootstrap_' m8-link-evidence/exports.txt; then exit 1; fi
+          # No new dynamic exports, including hidden role/bootstrap APIs.
+          awk '{$1=""; sub(/^ +/, ""); print}' m8-d4a-evidence/baseline-exports.txt | sort > m8-d4a-evidence/baseline-export-names.txt
+          awk '{$1=""; sub(/^ +/, ""); print}' m8-link-evidence/exports.txt | sort > m8-d4a-evidence/candidate-export-names.txt
+          cmp m8-d4a-evidence/baseline-export-names.txt m8-d4a-evidence/candidate-export-names.txt
+          objdir="$build/CMakeFiles/Xlorie.dir/lorie"
+          "$llvm/llvm-nm" --undefined-only "$objdir/cmdentrypoint.cpp.o" > m8-d4a-evidence/server-undefined.txt
+          "$llvm/llvm-nm" --undefined-only "$objdir/m8-lorie-bootstrap-boundary.c.o" > m8-d4a-evidence/bootstrap-undefined.txt
+          grep -E ' U m8_lorie_bootstrap_once$' m8-link-evidence/activity-undefined.txt
+          grep -E ' U m8_lorie_role_claim$' m8-d4a-evidence/bootstrap-undefined.txt
+          grep -E ' U m8_lorie_bootstrap_ready$' m8-d4a-evidence/server-undefined.txt m8-link-evidence/activity-undefined.txt
+          for obj in "$objdir/cmdentrypoint.cpp.o" "$objdir/activity.cpp.o"; do
+            "$llvm/llvm-nm" --undefined-only "$obj" | grep -E ' U m8_lorie_bootstrap_ready$'
+          done
+          "$llvm/llvm-readelf" -SW "$objdir/m8-lorie-bootstrap-boundary.c.o" > m8-d4a-evidence/bootstrap-object-sections.txt
+          if grep -E '\.(init_array|fini_array|ctors|dtors)' m8-d4a-evidence/bootstrap-object-sections.txt; then exit 1; fi
+          echo 'M8_D4A_PRIVATE_BOOTSTRAP_ARM64_LINK=PASS' | tee m8-d4a-evidence/bootstrap-link.txt
+          echo 'M8_D4A_EXPORTED_JNI_ONLOAD_DENIAL=PASS' | tee -a m8-d4a-evidence/bootstrap-link.txt
+          echo 'M8_D4A_DYNAMIC_EXPORT_SET_UNCHANGED=PASS' | tee -a m8-d4a-evidence/bootstrap-link.txt
+          for report in onload-disassembly exports dynamic link-command; do
+            cp "m8-link-evidence/$report.txt" "m8-d4a-evidence/candidate-$report.txt"
+          done
+      - name: Compare ELF loader inventory and preserve authorization seal
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mapfile -t libs < <(find "$build" -type f -name libXlorie.so)
+          [[ "${#libs[@]}" -eq 1 ]]
+          python3 scripts/audit-m8-lorie-bootstrap-elf.py inventory "${libs[0]}" "$llvm" m8-d4a-evidence/candidate | tee m8-d4a-evidence/candidate-inventory.txt
+          python3 scripts/audit-m8-lorie-bootstrap-elf.py compare m8-d4a-evidence/baseline.json m8-d4a-evidence/candidate.json | tee m8-d4a-evidence/loader-comparison.txt
+          {
+            echo "GIT_HEAD=$(git rev-parse HEAD)"
+            echo 'ABI=arm64-v8a'
+            echo 'M8_D4A_COMPILE_ONLY_BOOTSTRAP=PASS'
+            echo 'M8_D4A_REAL_XLORIE_LOADED=false'
+            echo 'M8_D4A_REAL_XLORIE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4A_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4A_PRODUCTION_RESTART_AUTHORIZED=false'
+            echo 'M8_D4A_ROLE_AUTHORITY_VERIFIED=false'
+            echo 'M8_D4A_REAL_ART_REGISTRATION_VERIFIED=false'
+            echo 'M8_D4A_CONSTRUCTOR_SIDE_EFFECTS_VERIFIED=false'
+            echo 'M8_D4A_TRANSITIVE_DEVICE_DEPENDENCY_CLOSURE_VERIFIED=false'
+          } | tee m8-d4a-evidence/result.txt
+      - name: Upload static evidence only, never a native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-d4a-private-bootstrap-static-evidence
+          path: m8-d4a-evidence/
+          if-no-files-found: error
+          retention-days: 14

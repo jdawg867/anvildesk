@@ -85,6 +85,8 @@ on:
       - 'scripts/patch-m8-lorie-bootstrap-candidate.py'
       - 'scripts/audit-m8-lorie-bootstrap-elf.py'
       - 'docs/development/m8-lorie-bootstrap-boundary-candidate.md'
+      - 'scripts/audit-m8-lorie-loader-roots.py'
+      - 'docs/development/m8-lorie-loader-root-review.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   pull_request:
     paths:
@@ -169,6 +171,8 @@ on:
       - 'scripts/patch-m8-lorie-bootstrap-candidate.py'
       - 'scripts/audit-m8-lorie-bootstrap-elf.py'
       - 'docs/development/m8-lorie-bootstrap-boundary-candidate.md'
+      - 'scripts/audit-m8-lorie-loader-roots.py'
+      - 'docs/development/m8-lorie-loader-root-review.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   workflow_dispatch:
 
@@ -772,6 +776,19 @@ jobs:
           for report in onload-disassembly exports dynamic link-command; do
             cp "m8-link-evidence/$report.txt" "m8-d4a-evidence/baseline-$report.txt"
           done
+      - name: D4B inventory and disassemble exact baseline loader roots
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mapfile -t libs < <(find "$build" -type f -name libXlorie.so)
+          [[ "${#libs[@]}" -eq 1 ]]
+          mkdir -p m8-d4b-evidence
+          python3 scripts/audit-m8-lorie-loader-roots.py negative-controls m8-d4a-evidence baseline | tee m8-d4b-evidence/baseline-negative-controls.txt
+          grep -Fx 'M8_D4B_ROOT_NEGATIVE_CONTROL_COUNT=8' m8-d4b-evidence/baseline-negative-controls.txt
+          python3 scripts/audit-m8-lorie-loader-roots.py inspect m8-d4a-evidence baseline "${libs[0]}" "$llvm" m8-d4b-evidence | tee m8-d4b-evidence/baseline-review.txt
+          grep -Fx 'M8_D4B_BASELINE_SEVEN_ROOTS_DISASSEMBLED=PASS' m8-d4b-evidence/baseline-review.txt
       - name: Link the private unreachable D4A registration boundary
         shell: bash
         run: |
@@ -848,5 +865,36 @@ jobs:
         with:
           name: m8-d4a-private-bootstrap-static-evidence
           path: m8-d4a-evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: D4B inspect candidate loader roots and keep admission denied
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mapfile -t libs < <(find "$build" -type f -name libXlorie.so)
+          [[ "${#libs[@]}" -eq 1 ]]
+          python3 scripts/audit-m8-lorie-loader-roots.py negative-controls m8-d4a-evidence candidate | tee m8-d4b-evidence/candidate-negative-controls.txt
+          grep -Fx 'M8_D4B_ROOT_NEGATIVE_CONTROL_COUNT=8' m8-d4b-evidence/candidate-negative-controls.txt
+          python3 scripts/audit-m8-lorie-loader-roots.py inspect m8-d4a-evidence candidate "${libs[0]}" "$llvm" m8-d4b-evidence | tee m8-d4b-evidence/candidate-review.txt
+          grep -Fx 'M8_D4B_CANDIDATE_SEVEN_ROOTS_DISASSEMBLED=PASS' m8-d4b-evidence/candidate-review.txt
+          python3 scripts/audit-m8-lorie-loader-roots.py compare m8-d4b-evidence | tee m8-d4b-evidence/comparison.txt
+          grep -Fx 'M8_D4B_EXACT_SEVEN_LOADER_ROOT_IDENTITIES_UNCHANGED=PASS' m8-d4b-evidence/comparison.txt
+          grep -Fx 'M8_D4B_LOAD_ADMISSION=BLOCKED_REVIEW_REQUIRED' m8-d4b-evidence/comparison.txt
+          {
+            echo "GIT_HEAD=$(git rev-parse HEAD)"
+            echo 'ABI=arm64-v8a'
+            echo 'M8_D4B_STATIC_LOADER_ROOT_AUDIT=PASS'
+            echo 'M8_D4B_REAL_XLORIE_LOADED=false'
+            echo 'M8_D4B_REAL_XLORIE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4B_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4B_PRODUCTION_RESTART_AUTHORIZED=false'
+          } | tee m8-d4b-evidence/result.txt
+      - name: Upload D4B loader-root reports only
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-d4b-loader-root-static-evidence
+          path: m8-d4b-evidence/
           if-no-files-found: error
           retention-days: 14

@@ -283,25 +283,96 @@ def run_review(d4b, d4a, sources, output):
     print("M8_D4C_LOAD_ADMISSION=BLOCKED_REVIEW_REQUIRED")
 
 
-def capture_callees(output, elf, llvm, cmd):
+MUTEX_DTOR = "std::__ndk1::mutex::~mutex()"
+
+
+def classify_server_destructor(ins, sized_symbols):
+    require(len(ins) == 1, "server destructor is not one instruction")
+    _, op, args = ins[0]
+    if (op, args) == ("ret", ""):
+        return {"kind": "RETURN_ONLY", "tail_target": None}
+    require(op == "b", "unexpected server destructor instruction: " + op)
+    address, name = target(args)
+    require(name == MUTEX_DTOR, "unexpected server destructor target: " + name)
+    # The C++ ABI can emit D1/D2 aliases at the same address and size.
+    # Deduplicate identical demangled entries, not different targets.
+    values = set(sized_symbols.get(MUTEX_DTOR, []))
+    require(len(values) == 1, "ambiguous mutex destructor symbol")
+    expected, size, kind = next(iter(values))
+    require(address == expected and kind == "t" and 0 < size <= 65536 and size % 4 == 0,
+            "mutex destructor target/size drift")
+    return {"kind": "TAIL_BRANCH_TO_MUTEX_DESTRUCTOR", "tail_target": {
+        "name": name, "address": hex(address), "size": size,
+    }}
+
+
+def destructor_negative_controls():
+    symbols = {MUTEX_DTOR: [(0x2000, 32, "t"), (0x2000, 32, "t")]}
+    require(classify_server_destructor([(0x1000, "ret", "")], symbols)["kind"] == "RETURN_ONLY",
+            "return-only model failed")
+    branch = [(0x1000, "b", "0x2000 <" + MUTEX_DTOR + ">")]
+    require(classify_server_destructor(branch, symbols)["kind"] ==
+            "TAIL_BRANCH_TO_MUTEX_DESTRUCTOR", "tail-branch model failed")
+    negatives = [
+        ([(0x1000, "nop", "")], symbols),
+        ([(0x1000, "br", "x0")], symbols),
+        ([(0x1000, "bl", "0x2000 <" + MUTEX_DTOR + ">")], symbols),
+        ([(0x1000, "b", "0x2004 <" + MUTEX_DTOR + ">")], symbols),
+        ([(0x1000, "b", "0x2000 <unexpected>")], symbols),
+        (branch, {MUTEX_DTOR: [(0x2000, 32, "t"), (0x3000, 32, "t")]}),
+    ]
+    for code, syms in negatives:
+        try:
+            classify_server_destructor(code, syms)
+        except ValueError:
+            continue
+        raise ValueError("accepted destructor drift")
+    print("M8_D4C_R1_DESTRUCTOR_NEGATIVE_CONTROLS=6")
+
+
+def capture_callees(output, elf, llvm, cmd, sized_symbols_path):
     report = json.loads((output / "candidate-effects.json").read_text())
     require(sha(elf.read_bytes()) == report["sha256"], "candidate binary SHA mismatch")
     require(cmd.read_text().count("static anvildesk_m8::ServerConnection m8ServerConnection;") == 1,
             "actual server object declaration changed")
-    for i, callee in enumerate(report["local_callees"]):
+    sized_symbols = parse_symbols(sized_symbols_path.read_text())
+    destructor_negative_controls()
+
+    def capture(callee, filename):
         start = int(callee["address"], 16)
         end = start + callee["size"]
         text = subprocess.run([str(llvm / "llvm-objdump"), "--disassemble", "--demangle",
             "--no-show-raw-insn", "--disassemble-zeroes", "--start-address=" + hex(start),
             "--stop-address=" + hex(end), str(elf)], check=True, text=True,
             stdout=subprocess.PIPE).stdout
+        # Preserve the actual evidence before any shape validation.
+        (output / filename).write_text(text)
         ins = decode(text)
         require([x[0] for x in ins] == list(range(start, end, 4)), "callee disassembly incomplete")
+        return ins, text
+
+    for i, callee in enumerate(report["local_callees"]):
+        ins, text = capture(callee, "candidate-callee-" + str(i) + ".txt")
         if i == 0:
-            require(len(ins) == 1 and ins[0][1:] == ("ret", ""), "server destructor no longer a bare return")
-        (output / ("candidate-callee-" + str(i) + ".txt")).write_text(text)
-    print("M8_D4C_SERVER_DESTRUCTOR_BODY_RET_ONLY=PASS")
+            print("M8_D4C_R1_SERVER_DESTRUCTOR_DISASSEMBLY_BEGIN")
+            print(text, end="")
+            print("M8_D4C_R1_SERVER_DESTRUCTOR_DISASSEMBLY_END", flush=True)
+            outcome = classify_server_destructor(ins, sized_symbols)
+            if outcome["tail_target"] is not None:
+                body, body_text = capture(outcome["tail_target"], "candidate-mutex-destructor.txt")
+                print("M8_D4C_R1_MUTEX_DESTRUCTOR_DISASSEMBLY_BEGIN")
+                print(body_text, end="")
+                print("M8_D4C_R1_MUTEX_DESTRUCTOR_DISASSEMBLY_END", flush=True)
+                outcome["tail_body_instruction_count"] = len(body)
+            outcome.update({"candidate_sha256": report["sha256"],
+                            "runtime_effects_verified": False,
+                            "real_xlorie_load_authorized": False})
+            (output / "candidate-server-destructor-review.json").write_text(
+                json.dumps(outcome, indent=2, sort_keys=True) + "\n")
+            print("M8_D4C_R1_SERVER_DESTRUCTOR_KIND=" + outcome["kind"])
+    print("M8_D4C_R1_SERVER_DESTRUCTOR_TARGET_CAPTURED=PASS")
     print("M8_D4C_LOCAL_CALLEES_CAPTURED=4")
+    print("M8_D4C_RUNTIME_CALLEE_SAFETY_VERIFIED=false")
     print("M8_D4C_REAL_XLORIE_LOAD_AUTHORIZED=false")
 
 
@@ -310,10 +381,12 @@ def main():
         d4b, d4a, queue, shm, header, out = map(Path, sys.argv[2:])
         run_review(d4b, d4a, {"workqueue.cpp": queue.read_bytes(), "shmem.c": shm.read_bytes(),
                               "m8-lorie-server-connection.h": header.read_bytes()}, out)
-    elif len(sys.argv) == 6 and sys.argv[1] == "capture":
+    elif len(sys.argv) == 7 and sys.argv[1] == "capture":
         capture_callees(*map(Path, sys.argv[2:]))
+    elif len(sys.argv) == 2 and sys.argv[1] == "destructor-selftest":
+        destructor_negative_controls()
     else:
-        raise ValueError("usage: review D4B D4A QUEUE SHM HEADER OUT | capture OUT ELF LLVM CMD")
+        raise ValueError("usage: review D4B D4A QUEUE SHM HEADER OUT | capture OUT ELF LLVM CMD SIZED_SYMBOLS | destructor-selftest")
 
 
 if __name__ == "__main__":

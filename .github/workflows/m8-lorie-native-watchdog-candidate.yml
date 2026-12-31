@@ -918,13 +918,15 @@ jobs:
           grep -Fx 'M8_D4C_SOURCE_PIN_NEGATIVE_CONTROLS=3' m8-d4c-evidence/review.txt
           grep -Fx 'M8_D4C_PROJECT_OWNED_INITIALIZER_ROOTS=3' m8-d4c-evidence/review.txt
           grep -Fx 'M8_D4C_LOAD_ADMISSION=BLOCKED_REVIEW_REQUIRED' m8-d4c-evidence/review.txt
-          python3 scripts/audit-m8-lorie-constructor-effects.py capture m8-d4c-evidence "${libs[0]}" "$llvm" "$cpp/cmdentrypoint.cpp" | tee m8-d4c-evidence/callees.txt
-          grep -Fx 'M8_D4C_SERVER_DESTRUCTOR_BODY_RET_ONLY=PASS' m8-d4c-evidence/callees.txt
+          python3 scripts/audit-m8-lorie-constructor-effects.py capture m8-d4c-evidence "${libs[0]}" "$llvm" "$cpp/cmdentrypoint.cpp" m8-d4b-evidence/candidate-sized-symbols.txt | tee m8-d4c-evidence/callees.txt
+          grep -Fx 'M8_D4C_R1_SERVER_DESTRUCTOR_TARGET_CAPTURED=PASS' m8-d4c-evidence/callees.txt
+          grep -Fx 'M8_D4C_R1_DESTRUCTOR_NEGATIVE_CONTROLS=6' m8-d4c-evidence/callees.txt
           grep -Fx 'M8_D4C_LOCAL_CALLEES_CAPTURED=4' m8-d4c-evidence/callees.txt
           {
             echo "GIT_HEAD=$(git rev-parse HEAD)"
             echo 'ABI=arm64-v8a'
             echo 'M8_D4C_STATIC_CONSTRUCTOR_EFFECT_REVIEW=PASS'
+            echo 'M8_D4C_R1_DESTRUCTOR_AUDIT=PASS'
             echo 'M8_D4C_CONSTRUCTOR_SIDE_EFFECTS_CONTAINED=false'
             echo 'M8_D4C_RUNTIME_CALLEE_SAFETY_VERIFIED=false'
             echo 'M8_D4C_TRANSITIVE_DEVICE_DEPENDENCY_CLOSURE_VERIFIED=false'
@@ -934,9 +936,10 @@ jobs:
             echo 'M8_D4C_PRODUCTION_RESTART_AUTHORIZED=false'
           } | tee m8-d4c-evidence/result.txt
       - name: Upload D4C constructor effect reports only
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: m8-d4c-constructor-effects-static-evidence
           path: m8-d4c-evidence/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14

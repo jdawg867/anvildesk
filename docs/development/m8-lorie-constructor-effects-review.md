@@ -46,9 +46,14 @@ The exact 28-byte global initialization function takes the address of the
 ServerConnection destructor, the statically initialized m8ServerConnection
 instance, and __dso_handle, then tail-calls __cxa_atexit. The object's
 shutdown callback registration executes before the export-only JNI gate.
-The linked destructor's symbol size is four bytes; D4C independently
-disassembles the target in CI and requires a bare return. This does not
-prove the effects of the runtime __cxa_atexit or __cxa_finalize implementations.
+The linked destructor's symbol size is four bytes. D4C originally assumed a
+bare return; both actual CI builds rejected that assumption. D4C-R1 captures
+and reports the real single instruction, accepts a bare return or an exact
+local tail branch to the uniquely resolved libc++ mutex destructor (deduplicating
+identical C++ ABI aliases), and captures that target's full body if present.
+No runtime safety is inferred. Any unaccounted-for instruction or target fails
+closed, and the disassembly is retained and printed before validation. This
+also does not prove the effects of __cxa_atexit or __cxa_finalize.
 Do not perform global destructor registration for the role-owned object before
 admission. A future candidate must preserve explicit retirement and process
 ownership; a process-lifetime allocation must not permit retry or reuse.
@@ -103,3 +108,19 @@ actual Fold 8 dependency namespace and closure, VM/ART role authority, and
 physical behavior are still unverified. D4C changes audit code only.
 No real Xlorie load, production native load, restart, renderer reconnect,
 opaque import, direct flip or in-process restart is authorized.
+
+## D4C-R1 — recovery from failed audit
+
+The D4C commit `f86ab8914e91239ec461d8e150c03139ce44a18c` completed
+44/47 workflows. Both real ARM64 builds passed the seven-root effect and
+source-pin reviews but failed at the server-destructor bare-return assumption.
+The general CI unit-test step separately failed resolving Kotlin stdlib from
+Maven Central with HTTP 429; it did not reach unit-test execution. No
+production or test requirement is disabled for recovery.
+
+D4C-R1 preserves every earlier exact check and adds six destructor drift
+controls. The candidate is still compile-only. A tail branch is not equivalent
+to a no-op; its local body is preserved for inspection, not executed. The
+workflow uploads available text reports even if the audit rejects the body,
+so the actual instructions are available for a future correction. D4D remains
+blocked until the recovered audit and workflow suite pass.

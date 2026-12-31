@@ -977,6 +977,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/test-m8-lorie-server-resources-host.sh upstream/lorie/src/main/cpp/lorie "$RUNNER_TEMP/m8-d4d-host" scripts | tee m8-d4d-evidence/host.txt
+          grep -Fx 'M8_D4D_R1_TRANSFORMED_TEST_HEADER_PROVENANCE=PASS' m8-d4d-evidence/host.txt
           grep -Fx 'M8_D4D_HOST_REAL_QUEUE_AND_CONNECTION_SCENARIOS=7/7' m8-d4d-evidence/host.txt
           for gate in M8_D4D_HOST_SPIN_FAILURE_RETIRES_NO_RETRY M8_D4D_HOST_REGISTRATION_ROLE_FORK_DENIAL M8_D4D_HOST_CONCURRENT_ONCE; do
             grep -Fx "$gate=PASS" m8-d4d-evidence/host.txt

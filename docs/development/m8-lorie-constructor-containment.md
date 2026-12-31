@@ -86,3 +86,21 @@ resource execution, shared-memory compatibility, ART/role authority and
 partial registration remain unverified. Production native load, production
 restart, renderer reconnect, opaque import, direct flip and in-process
 restart remain sealed. No phone action, dlopen or actual Xlorie runtime.
+
+## D4D-R1 host fixture include recovery
+
+For D4D commit `e3a31db0e46021c3e922bddf6496ce821de32c73`, both actual ARM64
+workflow runs passed the exact source transformations and all eleven source
+drift controls. Both stopped before the contained ARM64 relink at host fixture
+compilation: quoted includes resolved the older repository process-role header
+beside the test source instead of the transformed header under the isolated
+upstream directory. This was a fixture provenance error, not a demonstrated
+failure of the transformed resource model.
+
+D4D-R1 stages the test translation unit alone away from the repository header
+copies, compiles it with the transformed source directory, verifies generated
+include dependencies for all five relevant project headers, rejects any
+repository-side header selection, and links only the explicit host objects.
+All existing source, host, object, ELF, export and JNI-denial checks remain.
+The new provenance marker is a mandatory gate. This does not authorize a load
+or establish ARM64 containment until the full recovery workflow passes.

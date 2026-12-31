@@ -97,6 +97,8 @@ on:
       - 'scripts/test-m8-lorie-server-resources-host.sh'
       - 'scripts/audit-m8-lorie-contained-loader.py'
       - 'docs/development/m8-lorie-constructor-containment.md'
+      - 'scripts/audit-m8-lorie-api24-dependencies.py'
+      - 'docs/development/m8-lorie-api24-dependency-contract.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   pull_request:
     paths:
@@ -193,6 +195,8 @@ on:
       - 'scripts/test-m8-lorie-server-resources-host.sh'
       - 'scripts/audit-m8-lorie-contained-loader.py'
       - 'docs/development/m8-lorie-constructor-containment.md'
+      - 'scripts/audit-m8-lorie-api24-dependencies.py'
+      - 'docs/development/m8-lorie-api24-dependency-contract.md'
       - '.github/workflows/m8-lorie-native-watchdog-candidate.yml'
   workflow_dispatch:
 
@@ -1045,5 +1049,57 @@ jobs:
         with:
           name: m8-d4d-constructor-containment-static-evidence
           path: m8-d4d-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: D4E audit exact contained ARM64 API-24 dependency contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p m8-d4e-evidence
+          build="$RUNNER_TEMP/m8-lorie-native-watchdog"
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          grep -Fx 'M8_D4D_COMPILE_ONLY_CONSTRUCTOR_CONTAINMENT=PASS' m8-d4d-evidence/result.txt
+          grep -Fx 'M8_D4D_REAL_XLORIE_LOAD_AUTHORIZED=false' m8-d4d-evidence/result.txt
+          grep -Fx 'M8_D4D_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false' m8-d4d-evidence/result.txt
+          grep -Fx 'M8_D4D_PRODUCTION_RESTART_AUTHORIZED=false' m8-d4d-evidence/result.txt
+          grep -E '^ANDROID_PLATFORM:[^=]+=android-24$' "$build/CMakeCache.txt" | tee m8-d4e-evidence/build-platform.txt
+          grep -E '^ANDROID_ABI:[^=]+=arm64-v8a$' "$build/CMakeCache.txt" | tee -a m8-d4e-evidence/build-platform.txt
+          mapfile -t libs < <(find "$build" -type f -name libXlorie.so)
+          [[ "${#libs[@]}" -eq 1 ]]
+          cp "$ndk/source.properties" m8-d4e-evidence/ndk-source.properties
+          "$llvm/llvm-readelf" -dW --dyn-syms -V "${libs[0]}" > m8-d4e-evidence/candidate-readelf.txt
+          for dep in libGLESv2.so libandroid.so libmediandk.so liblog.so libm.so libz.so libEGL.so libdl.so libc.so; do
+            stub="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/24/$dep"
+            test -s "$stub"
+            "$llvm/llvm-readelf" -h -dW --dyn-syms -V "$stub" > "m8-d4e-evidence/$dep-readelf.txt"
+          done
+          python3 scripts/audit-m8-lorie-api24-dependencies.py "${libs[0]}" "$ndk" m8-d4d-evidence/contained.json m8-d4d-evidence/containment.json m8-d4e-evidence | tee m8-d4e-evidence/review.txt
+          grep -Fx 'M8_D4E_EXACT_D4D_CANDIDATE_BINDING=PASS' m8-d4e-evidence/review.txt
+          grep -Fx 'M8_D4E_DIRECT_NDK_API24_STUBS=9/9' m8-d4e-evidence/review.txt
+          grep -Fx 'M8_D4E_NEGATIVE_CONTROLS=9' m8-d4e-evidence/review.txt
+          grep -Fx 'M8_D4E_DIRECT_API24_STATIC_CONTRACT=PASS' m8-d4e-evidence/review.txt
+          {
+            echo "GIT_HEAD=$(git rev-parse HEAD)"
+            echo 'ABI=arm64-v8a'
+            echo 'NDK=29.0.14206865'
+            echo 'MIN_API=24'
+            echo 'M8_D4E_DIRECT_API24_STATIC_CONTRACT=PASS'
+            echo 'M8_D4E_TRANSITIVE_DEVICE_DEPENDENCY_CLOSURE_VERIFIED=false'
+            echo 'M8_D4E_DEVICE_LINKER_NAMESPACE_VERIFIED=false'
+            echo 'M8_D4E_RUNTIME_LOOKUP_TARGETS_VERIFIED=false'
+            echo 'M8_D4E_RUNTIME_CONSTRUCTOR_SAFETY_VERIFIED=false'
+            echo 'M8_D4E_REAL_ART_REGISTRATION_VERIFIED=false'
+            echo 'M8_D4E_REAL_XLORIE_LOADED=false'
+            echo 'M8_D4E_REAL_XLORIE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4E_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false'
+            echo 'M8_D4E_PRODUCTION_RESTART_AUTHORIZED=false'
+          } | tee m8-d4e-evidence/result.txt
+      - name: Upload D4E dependency contract reports only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-d4e-api24-dependency-contract-static-evidence
+          path: m8-d4e-evidence/
           if-no-files-found: warn
           retention-days: 14

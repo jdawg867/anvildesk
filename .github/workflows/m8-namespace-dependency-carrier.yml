@@ -22,6 +22,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Install the same pinned NDK as D4E
         run: sdkmanager "ndk;29.0.14206865"
       - name: Compile isolated baseline and exact nine-root dependency carrier

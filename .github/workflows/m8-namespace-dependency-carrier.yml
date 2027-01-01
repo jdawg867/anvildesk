@@ -1,4 +1,4 @@
-name: M8 isolated ARM64 namespace dependency carrier
+name: M8 isolated ARM64 namespace dependency carrier and APK
 
 on:
   push:
@@ -18,9 +18,12 @@ permissions:
 jobs:
   static-carrier:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
@@ -229,5 +232,316 @@ jobs:
         with:
           name: m8-namespace-carrier-static-evidence
           path: m8-namespace-carrier-evidence/
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned APK build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Package and verify an isolated test-only namespace diagnostic APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import zipfile
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          def command(*args, capture=False):
+              result = subprocess.run([str(a) for a in args], check=True,
+                                      text=True, stdout=subprocess.PIPE if capture else None)
+              return result.stdout if capture else None
+
+          # Entire package is generated outside the production source tree.
+          package = "io.github.jdawg867.anvildesk.m8namespacediag"
+          runner = package + ".NamespaceInstrumentation"
+          native_names = [
+              "libanvildesk_m8_namespace_baseline.so",
+              "libanvildesk_m8_namespace_carrier.so",
+          ]
+          sdk = Path(os.environ["ANDROID_HOME"])
+          bt = sdk / "build-tools/36.0.0"
+          android_jar = sdk / "platforms/android-36/android.jar"
+          carrier_dir = Path(os.environ["RUNNER_TEMP"]) / "m8-namespace-carrier"
+          contract_file = Path("m8-namespace-carrier-evidence/namespace-carrier-contract.json")
+          contract = json.loads(contract_file.read_text())
+          head = command("git", "rev-parse", "HEAD", capture=True).strip()
+          require(contract["source_sha"] == head, "carrier source provenance mismatch")
+          require(contract["static_carrier_contract_pass"] is True, "carrier gate missing")
+          require(len(contract["negative_controls"]) == 5, "carrier controls missing")
+          require(contract["diagnostic_load_authorized"] is False, "unexpected load authorization")
+          require(contract["production_native_load_authorized"] is False, "production authorization drift")
+          require(contract["baseline"]["ordered_needed"] == [], "baseline dependency drift")
+          require(len(contract["carrier"]["ordered_needed"]) == 9, "carrier dependency drift")
+          for key, name in zip(("baseline", "carrier"), native_names):
+              require(contract[key]["soname"] == name, "carrier SONAME mismatch")
+              require(sha(carrier_dir / name) == contract[key]["sha256"],
+                      "carrier bytes differ from audited object")
+
+          work = Path(os.environ["RUNNER_TEMP"]) / "m8-namespace-apk"
+          out = Path("m8-namespace-apk-evidence")
+          work.mkdir()
+          out.mkdir()
+          classes = work / "classes"
+          dex = work / "dex"
+          classes.mkdir()
+          dex.mkdir()
+          manifest = work / "AndroidManifest.xml"
+          manifest.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
+              f'    package="{package}" android:versionCode="1" android:versionName="0.1-r8">\n'
+              '    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>\n'
+              '    <application android:label="AnvilDesk M8 namespace diagnostic"\n'
+              '        android:testOnly="true" android:debuggable="true"\n'
+              '        android:allowBackup="false" android:extractNativeLibs="true"/>\n'
+              f'    <instrumentation android:name="{runner}"\n'
+              f'        android:targetPackage="{package}" android:functionalTest="true"\n'
+              '        android:label="Isolated namespace diagnostic"/>\n'
+              '</manifest>\n'
+          )
+
+          source = work / "NamespaceInstrumentation.java"
+          source.write_text(r'''
+          package io.github.jdawg867.anvildesk.m8namespacediag;
+
+          import android.app.Activity;
+          import android.app.Instrumentation;
+          import android.os.Bundle;
+          import android.os.Process;
+          import java.io.BufferedReader;
+          import java.io.FileReader;
+          import java.io.IOException;
+          import java.util.TreeSet;
+
+          // No application component or static initializer loads any DSO.
+          // Only an explicitly opted-in instrumentation invocation can attempt one mode.
+          public final class NamespaceInstrumentation extends Instrumentation {
+              private static final String PACKAGE =
+                  "io.github.jdawg867.anvildesk.m8namespacediag";
+              private static final String BASELINE = "anvildesk_m8_namespace_baseline";
+              private static final String CARRIER = "anvildesk_m8_namespace_carrier";
+              private Bundle request;
+
+              @Override public void onCreate(Bundle args) {
+                  super.onCreate(args);
+                  request = args == null ? new Bundle() : new Bundle(args);
+                  start();
+              }
+
+              private static TreeSet<String> mappings(String name) throws IOException {
+                  TreeSet<String> found = new TreeSet<>();
+                  String soname = "lib" + name + ".so";
+                  try (BufferedReader reader = new BufferedReader(
+                           new FileReader("/proc/self/maps"))) {
+                      String line;
+                      while ((line = reader.readLine()) != null) {
+                          int slash = line.indexOf('/');
+                          if (slash < 0) continue;
+                          String path = line.substring(slash);
+                          if (path.endsWith("/" + soname) ||
+                              path.endsWith("/" + soname + " (deleted)")) {
+                              found.add(path);
+                          }
+                      }
+                  }
+                  return found;
+              }
+
+              @Override public void onStart() {
+                  Bundle result = new Bundle();
+                  result.putString("M8_NAMESPACE_DEVICE_LOAD_ATTEMPTED", "false");
+                  result.putString("M8_NAMESPACE_REAL_XLORIE_LOADED", "false");
+                  result.putString("M8_NAMESPACE_PRODUCTION_LOAD_AUTHORIZED", "false");
+                  String mode = request.getString("mode", "");
+                  String nonce = request.getString("nonce", "");
+                  result.putString("M8_NAMESPACE_MODE", mode);
+                  result.putString("M8_NAMESPACE_NONCE", nonce);
+                  result.putInt("M8_NAMESPACE_PID", Process.myPid());
+                  if (!"M8_NAMESPACE_DIAGNOSTIC_ONLY".equals(
+                          request.getString("approval", "")) ||
+                      !nonce.matches("[A-Za-z0-9_-]{16,64}") ||
+                      !("baseline".equals(mode) || "carrier".equals(mode)) ||
+                      !PACKAGE.equals(getTargetContext().getPackageName()) ||
+                      !PACKAGE.equals(getContext().getPackageName()) ||
+                      !Process.is64Bit()) {
+                      result.putString("M8_NAMESPACE_RESULT", "DENIED");
+                      finish(Activity.RESULT_CANCELED, result);
+                      return;
+                  }
+
+                  String selected = "baseline".equals(mode) ? BASELINE : CARRIER;
+                  String other = BASELINE.equals(selected) ? CARRIER : BASELINE;
+                  try {
+                      if (!mappings(BASELINE).isEmpty() || !mappings(CARRIER).isEmpty()) {
+                          result.putString("M8_NAMESPACE_RESULT", "PRELOADED_DENIED");
+                          finish(Activity.RESULT_CANCELED, result);
+                          return;
+                      }
+                      result.putString("M8_NAMESPACE_PRELOAD_CHECK", "PASS");
+                      result.putString("M8_NAMESPACE_DEVICE_LOAD_ATTEMPTED", "true");
+                      System.loadLibrary(selected);
+                      TreeSet<String> loaded = mappings(selected);
+                      if (loaded.size() != 1 || !mappings(other).isEmpty()) {
+                          result.putString("M8_NAMESPACE_RESULT", "MAP_REVIEW_REQUIRED");
+                          finish(Activity.RESULT_CANCELED, result);
+                          return;
+                      }
+                      result.putString("M8_NAMESPACE_SELECTED_MAPPING", loaded.first());
+                      result.putString("M8_NAMESPACE_RESULT", "LOAD_RETURNED");
+                      finish(Activity.RESULT_OK, result);
+                  } catch (IOException | RuntimeException | UnsatisfiedLinkError error) {
+                      result.putString("M8_NAMESPACE_RESULT", "LOAD_REVIEW_REQUIRED");
+                      result.putString("M8_NAMESPACE_ERROR", error.getClass().getName()
+                              + ": " + String.valueOf(error.getMessage()));
+                      finish(Activity.RESULT_CANCELED, result);
+                  }
+              }
+          }
+          ''')
+
+          command("javac", "--release", "8", "-classpath", android_jar,
+                  "-d", classes, source)
+          jar = work / "diagnostic-classes.jar"
+          command("jar", "cf", jar, "-C", classes, ".")
+          command(bt / "d8", "--min-api", "28", "--lib", android_jar,
+                  "--output", dex, jar)
+          class_dex = dex / "classes.dex"
+          require(class_dex.is_file(), "missing diagnostic DEX")
+          require(sorted(p.name for p in dex.glob("*.dex")) == ["classes.dex"],
+                  "unexpected multidex")
+          descriptors = command(bt / "dexdump", "-f", class_dex, capture=True)
+          (out / "dexdump.txt").write_text(descriptors)
+          require(re.findall(r"Class descriptor\s*:\s*'([^']+)'", descriptors)
+                  == ["L" + runner.replace(".", "/") + ";"], "unexpected DEX classes")
+
+          unsigned = work / "unsigned.apk"
+          command(bt / "aapt2", "link", "-I", android_jar,
+                  "--manifest", manifest, "-o", unsigned)
+          with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_STORED) as archive:
+              archive.write(class_dex, "classes.dex")
+              for name in native_names:
+                  archive.write(carrier_dir / name, "lib/arm64-v8a/" + name)
+
+          aligned = work / "aligned.apk"
+          command(bt / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
+          key = work / "ephemeral-test.jks"
+          command("keytool", "-genkeypair", "-keystore", key, "-storepass", "android",
+                  "-keypass", "android", "-alias", "m8diagnostic", "-keyalg", "RSA",
+                  "-keysize", "2048", "-validity", "365",
+                  "-dname", "CN=AnvilDesk M8 Namespace Diagnostic")
+          apk = out / "m8-namespace-diagnostic-arm64.apk"
+          command(bt / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:android",
+                  "--key-pass", "pass:android", "--ks-key-alias", "m8diagnostic",
+                  "--out", apk, aligned)
+          command(bt / "zipalign", "-c", "-P", "16", "4", apk)
+          cert = command(bt / "apksigner", "verify", "--verbose", "--print-certs",
+                         apk, capture=True)
+          (out / "signer.txt").write_text(cert)
+          signer = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})", cert)
+          require(signer is not None, "signer digest missing")
+
+          badging = command(bt / "aapt", "dump", "badging", apk, capture=True)
+          xml = command(bt / "aapt", "dump", "xmltree", apk, "AndroidManifest.xml",
+                        capture=True)
+          permissions = command(bt / "aapt", "dump", "permissions", apk, capture=True)
+          (out / "badging.txt").write_text(badging)
+          (out / "manifest.txt").write_text(xml)
+          (out / "permissions.txt").write_text(permissions)
+          require(f"package: name='{package}'" in badging, "wrong APK package identity")
+          require("sdkVersion:'28'" in badging and "targetSdkVersion:'36'" in badging,
+                  "SDK contract drift")
+          require('E: instrumentation' in xml
+                  and f'android:name(0x01010003)="{runner}"' in xml
+                  and f'android:targetPackage(0x01010021)="{package}"' in xml,
+                  "unexpected instrumentation identity")
+          require(len(re.findall(r"^\s*E: instrumentation\b", xml, re.M)) == 1,
+                  "unexpected instrumentation count")
+          for attribute in ("testOnly", "debuggable", "extractNativeLibs"):
+              require(re.search(r"android:" + attribute + r"\([^)]*\)=\(type 0x12\)0xffffffff", xml),
+                      f"missing required true manifest attribute: {attribute}")
+          require(re.search(r"android:allowBackup\([^)]*\)=\(type 0x12\)0x0\b", xml),
+                  "backup must be disabled")
+          require(not re.search(r"^\s*E: (activity|activity-alias|service|receiver|provider|uses-permission(?:-sdk-23)?)\b",
+                                xml, re.M), "unexpected app component or permission")
+          require("uses-permission:" not in permissions, "unexpected APK permission")
+
+          expected_native = {"lib/arm64-v8a/" + n for n in native_names}
+          with zipfile.ZipFile(apk) as archive:
+              entries = archive.namelist()
+              require(len(entries) == len(set(entries)), "duplicate ZIP entry")
+              require(archive.testzip() is None, "APK ZIP integrity")
+              require({n for n in entries if n.startswith("lib/")} == expected_native,
+                      "unexpected native libraries/ABI")
+              require({n for n in entries if re.fullmatch(r"classes\d*\.dex", n)} == {"classes.dex"},
+                      "unexpected APK DEX set")
+              require(archive.read("classes.dex") == class_dex.read_bytes(), "DEX bytes changed")
+              for k, n in zip(("baseline", "carrier"), native_names):
+                  data = archive.read("lib/arm64-v8a/" + n)
+                  require(hashlib.sha256(data).hexdigest() == contract[k]["sha256"],
+                          "packaged ELF differs from statically audited binary")
+              require(not any("libXlorie" in n for n in entries), "production Xlorie leaked")
+          (out / "apk-entries.txt").write_text("\n".join(entries) + "\n")
+          result = {
+              "source_sha": head, "package": package, "instrumentation_runner": runner,
+              "apk_sha256": sha(apk), "signer_sha256": signer.group(1).lower(),
+              "manifest_sha256": sha(manifest), "java_source_sha256": sha(source),
+              "carrier_contract_sha256": sha(contract_file),
+              "native_sha256": {n: contract[k]["sha256"]
+                                for k, n in zip(("baseline", "carrier"), native_names)},
+              "abi": "arm64-v8a", "min_sdk": 28, "target_sdk": 36,
+              "test_only": True, "standalone": True, "signature_verified": True,
+              "packaged_elf_byte_identity_verified": True,
+              "device_executed": False, "diagnostic_load_authorized": False,
+              "device_linker_namespace_verified": False,
+              "device_transitive_dependency_closure_verified": False,
+              "transitive_symbol_resolution_verified": False,
+              "real_xlorie_loaded": False, "real_xlorie_load_authorized": False,
+              "production_native_load_authorized": False,
+              "production_restart_authorized": False,
+          }
+          (out / "namespace-apk-contract.json").write_text(
+              json.dumps(result, indent=2, sort_keys=True) + "\n")
+          print("M8_D4F_R8_EXACT_CARRIER_BINDING=PASS")
+          print("M8_D4F_R8_STANDALONE_TEST_ONLY_PACKAGE=PASS")
+          print("M8_D4F_R8_NATIVE_APK_ENTRIES=2/2")
+          print("M8_D4F_R8_APK_SIGNATURE_ALIGNMENT=PASS")
+          print("M8_D4F_R8_ARTIFACT_SHA256=" + result["apk_sha256"])
+          print("M8_D4F_R8_APK_PACKAGE_GATE=PASS")
+          print("M8_D4F_R8_DEVICE_EXECUTED=false")
+          print("M8_D4F_R8_DIAGNOSTIC_LOAD_AUTHORIZED=false")
+          print("M8_D4F_R8_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false")
+          PY
+      - name: Retain isolated diagnostic APK and verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-namespace-diagnostic-apk-arm64
+          path: |
+            m8-namespace-apk-evidence/m8-namespace-diagnostic-arm64.apk
+            m8-namespace-apk-evidence/namespace-apk-contract.json
+            m8-namespace-apk-evidence/signer.txt
+            m8-namespace-apk-evidence/badging.txt
+            m8-namespace-apk-evidence/manifest.txt
+            m8-namespace-apk-evidence/permissions.txt
+            m8-namespace-apk-evidence/dexdump.txt
+            m8-namespace-apk-evidence/apk-entries.txt
+            m8-namespace-carrier-evidence/namespace-carrier-contract.json
           if-no-files-found: error
           retention-days: 3

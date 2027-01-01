@@ -1,0 +1,231 @@
+name: M8 isolated ARM64 namespace dependency carrier
+
+on:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - '.github/workflows/m8-namespace-dependency-carrier.yml'
+      - 'scripts/audit-m8-lorie-api24-dependencies.py'
+  pull_request:
+    paths:
+      - '.github/workflows/m8-namespace-dependency-carrier.yml'
+      - 'scripts/audit-m8-lorie-api24-dependencies.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-carrier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install the same pinned NDK as D4E
+        run: sdkmanager "ndk;29.0.14206865"
+      - name: Compile isolated baseline and exact nine-root dependency carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import runpy
+          import struct
+          import subprocess
+
+          # Compile-only fixtures, not production or APK inputs.
+          # The carrier models DT_NEEDED only, not Xlorie's imports or behavior.
+          audit = runpy.run_path("scripts/audit-m8-lorie-api24-dependencies.py")
+          needed = [
+              "libGLESv2.so", "libandroid.so", "libmediandk.so", "liblog.so",
+              "libm.so", "libz.so", "libEGL.so", "libdl.so", "libc.so",
+          ]
+          ndk_version = "29.0.14206865"
+          if audit["NEEDED"] != needed or audit["NDK"] != ndk_version:
+              raise ValueError("D4E API-24 contract or NDK drift")
+          ndk = Path(os.environ["ANDROID_HOME"]) / "ndk" / ndk_version
+          if not re.search(r"^Pkg\.Revision\s*=\s*" + re.escape(ndk_version) + r"\s*$",
+                           (ndk / "source.properties").read_text(), re.M):
+              raise ValueError("Wrong installed NDK")
+          toolchain = ndk / "toolchains/llvm/prebuilt/linux-x86_64"
+          clang = toolchain / "bin/aarch64-linux-android24-clang"
+          readelf = toolchain / "bin/llvm-readelf"
+          stub_dir = toolchain / "sysroot/usr/lib/aarch64-linux-android/24"
+          work = Path(os.environ["RUNNER_TEMP"]) / "m8-namespace-carrier"
+          work.mkdir()
+          out = Path("m8-namespace-carrier-evidence")
+          out.mkdir()
+          stubs = {}
+          for name in needed:
+              stub = audit["elf"](stub_dir / name)
+              if stub["soname"] != name or not stub["exports"]:
+                  raise ValueError("Invalid public API-24 stub: " + name)
+              stubs[name] = stub["sha256"]
+
+          source = work / "carrier.c"
+          source.write_text(
+              "#ifndef PROBE_SYMBOL\n#error missing probe symbol\n#endif\n"
+              "__attribute__((visibility(\"default\"))) "
+              "unsigned PROBE_SYMBOL(void) { return 0x4d384e53u; }\n"
+              "#ifdef M8_CONTROL_CTOR\n"
+              "static volatile unsigned control;\n"
+              "__attribute__((constructor)) static void control_init(void) { control = 1; }\n"
+              "#endif\n"
+          )
+
+          def build(filename, soname, symbol, deps, extra=()):
+              elf = work / filename
+              subprocess.run([
+                  str(clang), "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+                  "-fvisibility=hidden", "-fno-stack-protector",
+                  "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                  "-nostdlib", "-Wl,--no-undefined", "-Wl,-z,now,-z,relro",
+                  "-Wl,-z,noexecstack", "-Wl,-soname," + soname,
+                  "-DPROBE_SYMBOL=" + symbol, *extra,
+                  str(source), "-o", str(elf), "-Wl,--no-as-needed",
+                  *(str(stub_dir / n) for n in deps),
+              ], check=True)
+              return elf
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+          def program_tags(path):
+              data = path.read_bytes()
+              h = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
+              require(h[0][:7] == b"\x7fELF\x02\x01\x01" and h[1:3] == (3, 183),
+                      "ELF identity mismatch")
+              require(h[9] == 56 and h[10] > 0 and h[5] + h[9]*h[10] <= len(data),
+                      "invalid program header table")
+              ph = [struct.unpack_from("<IIQQQQQQ", data, h[5] + i*h[9])
+                    for i in range(h[10])]
+              require(not any(p[0] in (3, 7) for p in ph), "interpreter or TLS segment")
+              require(not any(p[0] == 1 and p[1] & 3 == 3 for p in ph), "writable executable segment")
+              stacks = [p for p in ph if p[0] == 0x6474e551]
+              require(len(stacks) == 1 and not stacks[0][1] & 1, "executable or unspecified stack")
+              dynamic = [p for p in ph if p[0] == 2]
+              require(len(dynamic) == 1, "invalid PT_DYNAMIC count")
+              p = dynamic[0]
+              require(p[2] + p[5] <= len(data) and p[5] % 16 == 0, "invalid PT_DYNAMIC bounds")
+              tags = {}
+              for tag, value in struct.iter_unpack("<qQ", data[p[2]:p[2]+p[5]]):
+                  if tag == 0:
+                      break
+                  tags.setdefault(tag, []).append(value)
+              else:
+                  raise ValueError("unterminated PT_DYNAMIC")
+              return tags
+
+          def verify(path, soname, symbol, expected):
+              parsed = audit["elf"](path)
+              require(parsed["soname"] == soname, "SONAME mismatch")
+              require(parsed["needed"] == expected, "ordered DT_NEEDED mismatch")
+              require(not parsed["imports"], "unexpected undefined dynamic symbol")
+              require(not parsed["version_needs"], "unexpected symbol version need")
+              require(parsed["exports"] == [
+                  {"name": symbol, "version": None, "default": True, "type": 2}
+              ], "unexpected export or IFUNC")
+              tags = program_tags(path)
+              prohibited = {
+                  2, 7, 8, 9, 12, 13, 15, 17, 18, 19, 20, 22, 23,
+                  25, 26, 27, 28, 29, 32, 33, 35, 36, 37,
+                  0x6000000f, 0x60000010, 0x60000011, 0x60000012,
+                  0x6fffe000, 0x6fffe001, 0x6fffe003,
+                  0x6ffffff9, 0x6ffffffa,
+              }
+              require(not prohibited.intersection(tags),
+                      "automatic initializer, relocation, or search path tag")
+              require(all(v & ~8 == 0 for v in tags.get(30, [])),
+                      "unexpected DT_FLAGS")
+              require(all(v & ~1 == 0 for v in tags.get(0x6ffffffb, [])),
+                      "unexpected DT_FLAGS_1")
+              return {
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "soname": soname, "ordered_needed": expected,
+                  "exported_sentinel": symbol, "undefined_dynamic_symbols": 0,
+                  "automatic_initializer_or_fini_tags": 0,
+                  "dynamic_relocation_tags": 0, "dynamic_tags": sorted(tags),
+              }
+
+          baseline_so = "libanvildesk_m8_namespace_baseline.so"
+          carrier_so = "libanvildesk_m8_namespace_carrier.so"
+          baseline_symbol = "anvildesk_m8_namespace_baseline_cookie"
+          carrier_symbol = "anvildesk_m8_namespace_carrier_cookie"
+          baseline = build(baseline_so, baseline_so, baseline_symbol, [])
+          carrier = build(carrier_so, carrier_so, carrier_symbol, needed)
+          baseline_result = verify(baseline, baseline_so, baseline_symbol, [])
+          carrier_result = verify(carrier, carrier_so, carrier_symbol, needed)
+          print("M8_D4F_R7_BASELINE_STATIC_CONTRACT=PASS")
+          print("M8_D4F_R7_CARRIER_ORDERED_NEEDED=9/9")
+          print("M8_D4F_R7_CARRIER_NO_OWN_AUTOMATIC_INIT_OR_RELOCATIONS=PASS")
+
+          def reject(label, path, reason):
+              try:
+                  verify(path, carrier_so, carrier_symbol, needed)
+              except ValueError as exc:
+                  require(reason in str(exc), f"{label}: wrong rejection: {exc}")
+                  print(f"M8_D4F_R7_NEGATIVE_CONTROL_{label}=PASS")
+                  return label
+              raise ValueError("Unsafe mutation accepted: " + label)
+
+          controls = [
+              reject("MISSING_ROOT", build("missing.so", carrier_so, carrier_symbol,
+                                            needed[:-1]), "ordered DT_NEEDED mismatch"),
+              reject("REORDERED_ROOTS", build("reordered.so", carrier_so, carrier_symbol,
+                                               list(reversed(needed))), "ordered DT_NEEDED mismatch"),
+              reject("WRONG_SONAME", build("wrong.so", "wrong.so", carrier_symbol,
+                                           needed), "SONAME mismatch"),
+              reject("OWN_CONSTRUCTOR", build("constructor.so", carrier_so, carrier_symbol,
+                                               needed, ("-DM8_CONTROL_CTOR",)),
+                     "automatic initializer, relocation, or search path tag"),
+              reject("SEARCH_PATH", build("runpath.so", carrier_so, carrier_symbol,
+                                           needed, ("-Wl,-rpath,/m8-control",)),
+                     "automatic initializer, relocation, or search path tag"),
+          ]
+
+          for label, binary in (("baseline", baseline), ("carrier", carrier)):
+              for name, options in (
+                  ("header", ["-h"]), ("program", ["-l"]),
+                  ("dynamic", ["-d"]), ("dynsym", ["--dyn-syms"]),
+                  ("relocations", ["-r"]), ("versions", ["-V"]),
+              ):
+                  with (out / f"{label}-{name}.txt").open("w") as stream:
+                      subprocess.run([str(readelf), *options, str(binary)],
+                                     stdout=stream, check=True)
+
+          result = {
+              "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "source_file_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+              "ndk_revision": ndk_version,
+              "abi": "arm64-v8a", "api": 24, "stubs": stubs,
+              "baseline": baseline_result, "carrier": carrier_result,
+              "negative_controls": controls, "static_carrier_contract_pass": True,
+              "diagnostic_apk_built": False, "diagnostic_load_authorized": False,
+              "real_xlorie_loaded": False, "real_xlorie_load_authorized": False,
+              "device_linker_namespace_verified": False,
+              "device_transitive_dependency_closure_verified": False,
+              "transitive_symbol_resolution_verified": False,
+              "platform_constructor_effects_verified": False,
+              "production_native_load_authorized": False,
+              "production_restart_authorized": False,
+          }
+          (out / "namespace-carrier-contract.json").write_text(
+              json.dumps(result, indent=2, sort_keys=True) + "\n")
+          print("M8_D4F_R7_NEGATIVE_CONTROLS=5/5")
+          print("M8_D4F_R7_STATIC_CARRIER_CONTRACT=PASS")
+          print("M8_D4F_R7_DEVICE_LOAD_AUTHORIZED=false")
+          print("M8_D4F_R7_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false")
+          PY
+      - name: Upload static reports only
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-namespace-carrier-static-evidence
+          path: m8-namespace-carrier-evidence/
+          if-no-files-found: error
+          retention-days: 3

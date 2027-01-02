@@ -1,0 +1,435 @@
+name: M8 real Lorie server writer ARM64 candidate
+
+on:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - 'scripts/patch-m8-lorie-handle-candidate.py'
+      - 'scripts/m8-renderer-handle-registry.h'
+      - 'scripts/patch-m8-jni-registration.py'
+      - 'scripts/patch-m8-renderer-looper-disconnect.py'
+      - 'scripts/patch-m8-x11-no-tcp.py'
+      - 'scripts/patch-m8-lorie-link-candidate.py'
+      - 'scripts/verify-m8-lorie-link-candidate.sh'
+      - 'scripts/verify-m8-upstream-no-tcp.py'
+      - 'scripts/patch-m8-lorie-callback-jni-candidate.py'
+      - 'scripts/m8-renderer-callback-jni-scope.h'
+      - 'scripts/m8-renderer-jni-thread-env.h'
+      - 'scripts/patch-m8-lorie-owned-looper-candidate.py'
+      - 'scripts/m8-android-owned-looper-thread.cpp'
+      - 'scripts/m8-renderer-owned-looper-adapter.h'
+      - 'scripts/m8-renderer-session-owned-looper.h'
+      - 'scripts/m8-renderer-callback-ownership-model.h'
+      - 'scripts/m8-renderer-session-callback-context.h'
+      - 'scripts/patch-m8-lorie-split-retirement-candidate.py'
+      - 'scripts/test_m8_split_renderer_retirement.cpp'
+      - 'scripts/m8-renderer-connection-writer.h'
+      - 'scripts/test_m8_renderer_connection_writer.cpp'
+      - 'scripts/patch-m8-lorie-connection-writer-candidate.py'
+      - 'scripts/m8-renderer-worker-lifecycle.h'
+      - 'scripts/test_m8_renderer_worker_lifecycle.cpp'
+      - 'scripts/patch-m8-lorie-gpu-worker-candidate.py'
+      - 'scripts/m8-renderer-graphics-cleanup.h'
+      - 'scripts/test_m8_renderer_graphics_cleanup.cpp'
+      - 'scripts/patch-m8-lorie-graphics-cleanup-candidate.py'
+      - 'scripts/m8-lorie-stream-receive.h'
+      - 'scripts/test_m8_lorie_stream_receive.cpp'
+      - 'scripts/patch-m8-lorie-inbound-protocol-candidate.py'
+      - '.github/workflows/m8-lorie-inbound-protocol-candidate.yml'
+      - 'scripts/m8-lorie-shared-graphics.h'
+      - 'scripts/test_m8_lorie_shared_graphics.cpp'
+      - 'scripts/patch-m8-lorie-shared-graphics-candidate.py'
+      - '.github/workflows/m8-lorie-shared-graphics-candidate.yml'
+      - 'scripts/m8-lorie-server-receive.h'
+      - 'scripts/test_m8_lorie_server_receive.cpp'
+      - 'scripts/patch-m8-lorie-server-receive-candidate.py'
+      - '.github/workflows/m8-lorie-server-receive-candidate.yml'
+      - 'scripts/m8-lorie-stream-send.h'
+      - 'scripts/m8-lorie-server-connection.h'
+      - 'scripts/test_m8_lorie_server_connection.cpp'
+      - 'scripts/patch-m8-lorie-server-writer-candidate.py'
+      - '.github/workflows/m8-lorie-server-writer-candidate.yml'
+  pull_request:
+    paths:
+      - 'scripts/patch-m8-lorie-handle-candidate.py'
+      - 'scripts/m8-renderer-handle-registry.h'
+      - 'scripts/patch-m8-jni-registration.py'
+      - 'scripts/patch-m8-renderer-looper-disconnect.py'
+      - 'scripts/patch-m8-x11-no-tcp.py'
+      - 'scripts/patch-m8-lorie-link-candidate.py'
+      - 'scripts/verify-m8-lorie-link-candidate.sh'
+      - 'scripts/verify-m8-upstream-no-tcp.py'
+      - 'scripts/patch-m8-lorie-callback-jni-candidate.py'
+      - 'scripts/m8-renderer-callback-jni-scope.h'
+      - 'scripts/m8-renderer-jni-thread-env.h'
+      - 'scripts/patch-m8-lorie-owned-looper-candidate.py'
+      - 'scripts/m8-android-owned-looper-thread.cpp'
+      - 'scripts/m8-renderer-owned-looper-adapter.h'
+      - 'scripts/m8-renderer-session-owned-looper.h'
+      - 'scripts/m8-renderer-callback-ownership-model.h'
+      - 'scripts/m8-renderer-session-callback-context.h'
+      - 'scripts/patch-m8-lorie-split-retirement-candidate.py'
+      - 'scripts/test_m8_split_renderer_retirement.cpp'
+      - 'scripts/m8-renderer-connection-writer.h'
+      - 'scripts/test_m8_renderer_connection_writer.cpp'
+      - 'scripts/patch-m8-lorie-connection-writer-candidate.py'
+      - 'scripts/m8-renderer-worker-lifecycle.h'
+      - 'scripts/test_m8_renderer_worker_lifecycle.cpp'
+      - 'scripts/patch-m8-lorie-gpu-worker-candidate.py'
+      - 'scripts/m8-renderer-graphics-cleanup.h'
+      - 'scripts/test_m8_renderer_graphics_cleanup.cpp'
+      - 'scripts/patch-m8-lorie-graphics-cleanup-candidate.py'
+      - 'scripts/m8-lorie-stream-receive.h'
+      - 'scripts/test_m8_lorie_stream_receive.cpp'
+      - 'scripts/patch-m8-lorie-inbound-protocol-candidate.py'
+      - '.github/workflows/m8-lorie-inbound-protocol-candidate.yml'
+      - 'scripts/m8-lorie-shared-graphics.h'
+      - 'scripts/test_m8_lorie_shared_graphics.cpp'
+      - 'scripts/patch-m8-lorie-shared-graphics-candidate.py'
+      - '.github/workflows/m8-lorie-shared-graphics-candidate.yml'
+      - 'scripts/m8-lorie-server-receive.h'
+      - 'scripts/test_m8_lorie_server_receive.cpp'
+      - 'scripts/patch-m8-lorie-server-receive-candidate.py'
+      - '.github/workflows/m8-lorie-server-receive-candidate.yml'
+      - 'scripts/m8-lorie-stream-send.h'
+      - 'scripts/m8-lorie-server-connection.h'
+      - 'scripts/test_m8_lorie_server_connection.cpp'
+      - 'scripts/patch-m8-lorie-server-writer-candidate.py'
+      - '.github/workflows/m8-lorie-server-writer-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  split-retirement-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test invalidation before interruption and drain with real socketpair
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -Wall -Wextra -Werror -pthread scripts/test_m8_split_renderer_retirement.cpp -o "$RUNNER_TEMP/test-retirement"
+          timeout 10s "$RUNNER_TEMP/test-retirement"
+          echo 'M8_HOST_SPLIT_RETIREMENT=PASS'
+      - name: Test generation-aware shared socket writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror -pthread scripts/test_m8_renderer_connection_writer.cpp -o "$RUNNER_TEMP/test-writer"
+          for iteration in 1 2 3; do timeout 15s "$RUNNER_TEMP/test-writer"; done
+          echo 'M8_HOST_CONNECTION_WRITER=PASS'
+      - name: Test actual pthread startup and retryable join
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror -pthread scripts/test_m8_renderer_worker_lifecycle.cpp -o "$RUNNER_TEMP/test-gpu-worker"
+          for iteration in 1 2 3; do timeout 10s "$RUNNER_TEMP/test-gpu-worker"; done
+          echo 'M8_HOST_GPU_WORKER_LIFECYCLE=PASS'
+      - name: Test ordered graphics cleanup and alias failure retention
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror scripts/test_m8_renderer_graphics_cleanup.cpp -o "$RUNNER_TEMP/test-graphics-cleanup"
+          timeout 10s "$RUNNER_TEMP/test-graphics-cleanup"
+          echo 'M8_HOST_GRAPHICS_CLEANUP=PASS'
+      - name: Test real stream framing and ancillary descriptor rejection
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror -pthread scripts/test_m8_lorie_stream_receive.cpp -o "$RUNNER_TEMP/test-inbound"
+          for iteration in 1 2 3; do timeout 10s "$RUNNER_TEMP/test-inbound"; done
+          printf '#include "m8-lorie-stream-receive.h"\nint main(void) { return m8_lorie_deadline(1) < 0; }\n' | gcc -std=gnu11 -Wall -Wextra -Werror -Iscripts -x c - -o "$RUNNER_TEMP/test-inbound-c"
+          "$RUNNER_TEMP/test-inbound-c"
+          echo 'M8_HOST_STRICT_STREAM_RECEIVE=PASS'
+      - name: Test shared graphics bounds, peer mutex timeout and generation fault
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror -pthread scripts/test_m8_lorie_shared_graphics.cpp -o "$RUNNER_TEMP/test-shared-graphics"
+          for iteration in 1 2 3; do timeout 10s "$RUNNER_TEMP/test-shared-graphics"; done
+          echo 'M8_HOST_SHARED_GRAPHICS_BOUNDS=PASS'
+      - name: Test server frame tails, input policy and wrong ancillary data
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror -pthread scripts/test_m8_lorie_server_receive.cpp -o "$RUNNER_TEMP/test-server-receive"
+          for iteration in 1 2 3; do timeout 10s "$RUNNER_TEMP/test-server-receive"; done
+          echo 'M8_HOST_SERVER_RECEIVE=PASS'
+      - name: Test serialized server transactions, FD reuse and bounded writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -fno-exceptions -Wall -Wextra -Werror -pthread scripts/test_m8_lorie_server_connection.cpp -o "$RUNNER_TEMP/test-server-writer"
+          for iteration in 1 2 3; do timeout 15s "$RUNNER_TEMP/test-server-writer"; done
+          printf '#include "m8-lorie-stream-send.h"\nint main(void){return m8_lorie_send_exact(-1,0,0,1); }\n' | gcc -std=gnu11 -Wall -Wextra -Werror -pthread -Iscripts -x c - -o "$RUNNER_TEMP/test-server-send-c"
+          "$RUNNER_TEMP/test-server-send-c"
+          echo 'M8_HOST_SERVER_WRITER=PASS'
+  arm64-server-writer-link-only:
+    needs: split-retirement-host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify pinned upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/termux/termux-x11.git upstream
+          git -C upstream checkout --detach fa3a8b430e2896a19f44c99a9cb056254615ae06
+          test "$(git -C upstream rev-parse HEAD)" = fa3a8b430e2896a19f44c99a9cb056254615ae06
+      - name: Migrate actual JNI handle sites in isolated upstream tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          python3 scripts/patch-m8-lorie-handle-candidate.py "$cpp/activity.cpp" "$cpp/cmdentrypoint.cpp" | tee candidate-report.txt
+          grep -Fx 'M8_LORIE_PINNED_SOURCE_HANDLE_TRANSFORM=PASS' candidate-report.txt
+          grep -Fx 'M8_LORIE_SOURCE_DRIFT_NEGATIVE_CONTROLS=PASS' candidate-report.txt
+          grep -Fx 'M8_LORIE_JNI_HANDLE_LEASE_SITES=22' candidate-report.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' candidate-report.txt
+          python3 scripts/verify-m8-upstream-no-tcp.py "$cpp/cmdentrypoint.cpp"
+          cp scripts/m8-renderer-handle-registry.h "$cpp/"
+          git -C upstream diff --check
+          test "$(git -C upstream diff --name-only | wc -l)" -eq 2
+          git -C upstream diff --stat
+      - name: Prepare upstream submodules and host generators
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C upstream submodule update --init --recursive --jobs 8
+          git -C upstream submodule status --recursive > m8-candidate-submodules.txt
+          if grep -Eq '^[+-U]' m8-candidate-submodules.txt; then exit 1; fi
+          sudo apt-get update
+          sudo apt-get install -y bison flex ninja-build cmake python3 patch binutils
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;29.0.14206865"
+      - name: Apply isolated static C++ runtime link policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp
+          python3 scripts/patch-m8-lorie-link-candidate.py "$cpp/recipes/xserver.cmake" "$cpp/lorie/activity.cpp" | tee m8-link-policy.txt
+          grep -Fx 'M8_LORIE_STATIC_RUNTIME_CANDIDATE_PATCH=PASS' m8-link-policy.txt
+          grep -Fx 'M8_LORIE_LINK_POLICY_DRIFT_NEGATIVE_CONTROLS=PASS' m8-link-policy.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-link-policy.txt
+          git -C upstream diff --check
+      - name: Migrate real callback JNI dispatch without changing looper ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-renderer-callback-jni-scope.h scripts/m8-renderer-jni-thread-env.h "$cpp/"
+          python3 scripts/patch-m8-lorie-callback-jni-candidate.py "$cpp/activity.cpp" | tee m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_EVENT_PATHS=7' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_THREAD_ENV_SOURCE=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_LOCAL_FRAME_SOURCE=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_RECURSIVE_DISCONNECT_REMOVED=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_REAL_CALLBACK_SOURCE_DRIFT_NEGATIVE_CONTROLS=PASS' m8-callback-jni.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-callback-jni.txt
+          git -C upstream diff --check
+      - name: Migrate actual connection callback to the validated owned-looper worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-android-owned-looper-thread.cpp \
+            scripts/m8-renderer-owned-looper-adapter.h \
+            scripts/m8-renderer-session-owned-looper.h \
+            scripts/m8-renderer-callback-ownership-model.h \
+            scripts/m8-renderer-session-callback-context.h "$cpp/"
+          python3 scripts/patch-m8-lorie-owned-looper-candidate.py "$cpp/activity.cpp" | tee m8-owned-looper.txt
+          for gate in M8_REAL_OWNED_LOOPER_TRANSFORM M8_REAL_PLATFORM_RAW_RENDERER_USERDATA_REMOVED M8_REAL_OWNED_LOOPER_RETIRE_BEFORE_REPLACEMENT_SOURCE M8_REAL_FAILED_JOIN_RETAINED_SOURCE M8_REAL_REENTRANT_JOIN_DENIAL_SOURCE M8_REAL_OWNED_LOOPER_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-owned-looper.txt
+          done
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-owned-looper.txt
+          git -C upstream diff --check
+      - name: Split actual retirement admission and drain; remove saved view JNIEnv
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          python3 scripts/patch-m8-lorie-split-retirement-candidate.py "$cpp/activity.cpp" | tee m8-split-retirement.txt
+          for gate in M8_SPLIT_RETIREMENT_SOURCE M8_INTERRUPT_BEFORE_DRAIN_SOURCE M8_INVALIDATED_TICKET_RETAINED_SOURCE M8_VIEW_REF_CURRENT_ENV_SOURCE M8_RETIREMENT_SOURCE_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-split-retirement.txt
+          done
+          grep -Fx 'M8_GPU_RETIREMENT_VERIFIED=false' m8-split-retirement.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-split-retirement.txt
+          git -C upstream diff --check
+      - name: Migrate real JNI sends and GPU notifications to one connection writer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-renderer-connection-writer.h "$cpp/"
+          python3 scripts/patch-m8-lorie-connection-writer-candidate.py "$cpp/activity.cpp" "$cpp/renderer.cpp" "$cpp/lorie.h" | tee m8-connection-writer.txt
+          for gate in M8_REAL_SHARED_WRITER_SOURCE M8_REAL_GPU_RAW_FD_REMOVED_SOURCE M8_REAL_JNI_FRAMED_WRITES_SOURCE M8_REAL_WRITER_REVOKE_BEFORE_CLOSE_SOURCE M8_REAL_CONNECTION_WRITER_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-connection-writer.txt
+          done
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-connection-writer.txt
+          git -C upstream diff --check
+      - name: Migrate GPU worker startup and join ownership in actual renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-renderer-worker-lifecycle.h "$cpp/"
+          python3 scripts/patch-m8-lorie-gpu-worker-candidate.py "$cpp/activity.cpp" "$cpp/renderer.cpp" "$cpp/lorie.h" | tee m8-gpu-worker.txt
+          for gate in M8_GPU_WORKER_STARTUP_GATE_SOURCE M8_GPU_JOIN_OWNERSHIP_SOURCE M8_GPU_CURRENT_THREAD_DETACH_SOURCE M8_GPU_CONDITION_MUTEX_SOURCE M8_GPU_REFS_AFTER_JOIN_SOURCE M8_GPU_WORKER_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-gpu-worker.txt
+          done
+          grep -Fx 'M8_GPU_RETIREMENT_VERIFIED=false' m8-gpu-worker.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-gpu-worker.txt
+          git -C upstream diff --check
+      - name: Migrate all-exit GPU graphics cleanup in actual renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-renderer-graphics-cleanup.h "$cpp/"
+          python3 scripts/patch-m8-lorie-graphics-cleanup-candidate.py "$cpp/activity.cpp" "$cpp/renderer.cpp" "$cpp/lorie.h" | tee m8-graphics-cleanup.txt
+          for gate in M8_GRAPHICS_ALL_EXIT_CLEANUP_SOURCE M8_GRAPHICS_WINDOW_BACKING_OWNERSHIP_SOURCE M8_GRAPHICS_ALIASED_TEARDOWN_SOURCE M8_GRAPHICS_FAILED_CLEANUP_RETAINED_SOURCE M8_GRAPHICS_SHADER_FBO_CLEANUP_SOURCE M8_GRAPHICS_CLEANUP_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-graphics-cleanup.txt
+          done
+          grep -Fx 'M8_GPU_RETIREMENT_VERIFIED=false' m8-graphics-cleanup.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-graphics-cleanup.txt
+          git -C upstream diff --check
+      - name: Migrate real inbound events, ancillary data and buffer reconstruction
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-lorie-stream-receive.h "$cpp/"
+          python3 scripts/patch-m8-lorie-inbound-protocol-candidate.py "$cpp/activity.cpp" "$cpp/buffer.c" "$cpp/buffer.h" | tee m8-inbound-protocol.txt
+          for gate in M8_INBOUND_EVENT_FRAMING_SOURCE M8_INBOUND_BOUNDED_CLIPBOARD_SOURCE M8_INBOUND_STRICT_ANCILLARY_SOURCE M8_INBOUND_LOCAL_BUFFER_OWNERSHIP_SOURCE M8_INBOUND_FD_EXTENT_SOURCE M8_INBOUND_PROTOCOL_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-inbound-protocol.txt
+          done
+          grep -Fx 'M8_INBOUND_RUNTIME_VERIFIED=false' m8-inbound-protocol.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-inbound-protocol.txt
+          git -C upstream diff --check
+      - name: Migrate bounded shared graphics snapshots and generation faults
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-lorie-shared-graphics.h "$cpp/"
+          python3 scripts/patch-m8-lorie-shared-graphics-candidate.py "$cpp/activity.cpp" "$cpp/renderer.cpp" "$cpp/lorie.h" | tee m8-shared-graphics.txt
+          for gate in M8_SHARED_QUEUE_BOUNDED_SNAPSHOT_SOURCE M8_SHARED_GPU_RECTANGLE_PREFLIGHT_SOURCE M8_SHARED_CURSOR_OWNED_UPLOAD_SOURCE M8_SHARED_PEER_MUTEX_BOUNDED_SOURCE M8_SHARED_GENERATION_FAULT_AND_FENCE_SOURCE M8_SHARED_GRAPHICS_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-shared-graphics.txt
+          done
+          grep -Fx 'M8_SHARED_GRAPHICS_RUNTIME_VERIFIED=false' m8-shared-graphics.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-shared-graphics.txt
+          git -C upstream diff --check
+      - name: Migrate bounded X server input and wakeup condition receive
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-lorie-server-receive.h "$cpp/"
+          python3 scripts/patch-m8-lorie-server-receive-candidate.py "$cpp/cmdentrypoint.cpp" "$cpp/InitOutput.c" | tee m8-server-receive.txt
+          for gate in M8_SERVER_EXACT_INPUT_FRAME_SOURCE M8_SERVER_BOUNDED_EVENT_PAYLOAD_SOURCE M8_SERVER_INPUT_VALUE_VALIDATION_SOURCE M8_SERVER_WAKEUP_FD_EXTENT_SOURCE M8_SERVER_WORK_QUEUE_FAILURE_SOURCE M8_SERVER_RECEIVE_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-server-receive.txt
+          done
+          grep -Fx 'M8_SERVER_PROTOCOL_RUNTIME_VERIFIED=false' m8-server-receive.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-server-receive.txt
+          git -C upstream diff --check
+      - name: Verify pinned Xorg input callback retirement contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import re
+          from pathlib import Path
+          p = Path("upstream/lorie/src/main/cpp/xserver/os/inputthread.c").read_text()
+          ready = re.search(r"\bInputReady\s*\([^)]*\)\s*\{(.*?)\n\}", p, re.S)
+          assert ready
+          body = ready.group(1)
+          assert body.index("input_lock()") < body.index("readInputProc(") < body.index("input_unlock()")
+          assert re.search(r"\bint\s+InputThreadRegisterDev\s*\(", p)
+          assert re.search(r"\bint\s+InputThreadUnregisterDev\s*\(", p)
+          assert re.search(r"ospoll_trigger_level\s*,\s*InputReady", p)
+          print("M8_PINNED_INPUT_CALLBACK_CONTRACT=PASS")
+          PYCODE
+      - name: Migrate serialized server sends and connection generation ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          cpp=upstream/lorie/src/main/cpp/lorie
+          cp scripts/m8-lorie-stream-send.h scripts/m8-lorie-server-connection.h "$cpp/"
+          python3 scripts/patch-m8-lorie-server-writer-candidate.py "$cpp/cmdentrypoint.cpp" "$cpp/InitOutput.c" "$cpp/buffer.c" "$cpp/buffer.h" | tee m8-server-writer.txt
+          for gate in M8_SERVER_SERIALIZED_FRAME_SOURCE M8_SERVER_STRICT_BUFFER_SEND_SOURCE M8_SERVER_GENERATION_SLOT_SOURCE M8_SERVER_OWNER_RETIREMENT_SOURCE M8_SERVER_QUEUED_GENERATION_SOURCE M8_SERVER_WRITER_DRIFT_NEGATIVE_CONTROLS; do
+            grep -Fx "$gate=PASS" m8-server-writer.txt
+          done
+          grep -Fx 'M8_SERVER_PROTOCOL_RUNTIME_VERIFIED=false' m8-server-writer.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' m8-server-writer.txt
+          git -C upstream diff --check
+      - name: Configure pinned NDK ARM64 static runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          test -s "$ndk/build/cmake/android.toolchain.cmake"
+          cmake -S upstream/lorie/src/main/cpp -B "$RUNNER_TEMP/m8-lorie-server-writer" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static
+      - name: Link actual Xlorie target (never package or load)
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/m8-lorie-server-writer"
+          cmake --build "$build" --target Xlorie --parallel 4
+      - name: Verify ARM64 ELF and retained handle candidate without execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/verify-m8-lorie-link-candidate.sh \
+            "$RUNNER_TEMP/m8-lorie-server-writer" "$ANDROID_HOME/ndk/29.0.14206865"
+      - name: Inspect owned worker symbols in linked candidate and record denied runtime boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -F 'm8OwnedConnectionDispatch(' m8-link-evidence/defined.txt
+          grep -F 'DedicatedLooperThread::' m8-link-evidence/defined.txt
+          grep -F 'RendererSessionOwnedLooper::trampoline(' m8-link-evidence/defined.txt
+          grep -F 'm8RetireRenderer(' m8-link-evidence/defined.txt
+          renderer_obj="$RUNNER_TEMP/m8-lorie-server-writer/CMakeFiles/Xlorie.dir/lorie/renderer.cpp.o"
+          test -s "$renderer_obj"
+          "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" --demangle --defined-only "$renderer_obj" > m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::notifyGpuCopyDone() const' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::init(' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::destroy(' m8-link-evidence/renderer-defined.txt
+          grep -F 'RendererWorkerLifecycle::run(' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::m8ReleaseGl()' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::m8DestroySurfaces()' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::m8ReleaseDefaultBacking()' m8-link-evidence/renderer-defined.txt
+          grep -F 'm8LorieBuffer_recvStrict' m8-link-evidence/defined.txt
+          grep -F 'm8LorieBuffer_fdContains' m8-link-evidence/defined.txt
+          echo 'M8_REAL_INBOUND_PROTOCOL_ARM64_LINK=PASS'
+          grep -F 'Renderer::m8GpuPending() const' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::m8FaultSharedState(' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::m8AcquirePeerMutex(' m8-link-evidence/renderer-defined.txt
+          grep -F 'Renderer::m8AbortFaultedSharedState()' m8-link-evidence/renderer-defined.txt
+          echo 'M8_REAL_SHARED_GRAPHICS_ARM64_LINK=PASS'
+          command_obj="$RUNNER_TEMP/m8-lorie-server-writer/CMakeFiles/Xlorie.dir/lorie/cmdentrypoint.cpp.o"
+          test -s "$command_obj"
+          "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" --demangle --defined-only "$command_obj" > m8-link-evidence/server-defined.txt
+          grep -F 'handleLorieEvents(int, int, void*)' m8-link-evidence/server-defined.txt
+          grep -F 'lorieSetRendererWakeupCond' m8-link-evidence/defined.txt
+          echo 'M8_REAL_SERVER_RECEIVE_ARM64_LINK=PASS'
+          grep -F 'm8LorieBuffer_sendStrict' m8-link-evidence/defined.txt
+          grep -F 'm8LorieRetireRendererWakeupCond' m8-link-evidence/defined.txt
+          echo 'M8_REAL_SERVER_WRITER_ARM64_LINK=PASS'
+          echo 'M8_SERVER_PROTOCOL_RUNTIME_VERIFIED=false'
+          echo 'M8_SERVER_PROTOCOL_RUNTIME_VERIFIED=false'
+          echo 'M8_SHARED_GRAPHICS_RUNTIME_VERIFIED=false'
+          echo 'M8_INBOUND_RUNTIME_VERIFIED=false'
+          echo 'M8_GPU_RETIREMENT_VERIFIED=false'
+          echo 'M8_LORIE_CALLBACK_MIGRATION_VERIFIED=false'
+          echo 'M8_NATIVE_LOAD_AUTHORIZED=false'
+

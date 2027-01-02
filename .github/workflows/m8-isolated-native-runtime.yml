@@ -1,0 +1,131 @@
+name: M8 isolated native runtime harness
+
+on:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - 'scripts/m8-isolated-native-runtime.cpp'
+      - 'scripts/build-m8-isolated-native-runtime.sh'
+      - 'scripts/run-m8-isolated-native-emulator-ci.sh'
+      - 'scripts/m8-native-call-watchdog.h'
+      - 'scripts/m8-native-call-watchdog.c'
+      - '.github/workflows/m8-isolated-native-runtime.yml'
+  pull_request:
+    paths:
+      - 'scripts/m8-isolated-native-runtime.cpp'
+      - 'scripts/build-m8-isolated-native-runtime.sh'
+      - 'scripts/run-m8-isolated-native-emulator-ci.sh'
+      - 'scripts/m8-native-call-watchdog.h'
+      - 'scripts/m8-native-call-watchdog.c'
+      - '.github/workflows/m8-isolated-native-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  supervisor-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify previous watchdog source and test exact reaping with fresh backing
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            '2f81254cb150c32ab82027c6d3118e11d9d4fa1d9b8b8256ba3131d2628d0f83  scripts/m8-native-call-watchdog.c' \
+            '6d6556d0f4fc4d7fa169830510a5db86369d07c9c33a7bcfabf7fa9e1a8740a5  scripts/m8-native-call-watchdog.h' | sha256sum -c -
+          common=(-Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Iscripts)
+          gcc -std=gnu99 "${common[@]}" -fno-pie -c scripts/m8-native-call-watchdog.c -o "$RUNNER_TEMP/m8-d1-watchdog.o"
+          g++ -std=c++17 -fno-exceptions -fno-rtti "${common[@]}" -no-pie \
+            scripts/m8-isolated-native-runtime.cpp "$RUNNER_TEMP/m8-d1-watchdog.o" -o "$RUNNER_TEMP/m8-d1-host"
+          for attempt in 1 2 3; do
+            ASAN_OPTIONS=detect_leaks=0 timeout 30s "$RUNNER_TEMP/m8-d1-host" | tee "$RUNNER_TEMP/m8-d1-host-$attempt.txt"
+            for gate in M8_D1_EOF_NOT_QUIESCENCE M8_D1_EXACT_CHILD_REAP M8_D1_FRESH_MAPPING_AFTER_REAP M8_D1_SUPERVISOR_FORCED_REAP M8_D1_PROCESS_OWNERSHIP; do
+              grep -Fx "$gate=PASS" "$RUNNER_TEMP/m8-d1-host-$attempt.txt"
+            done
+            grep -Fx 'M8_D1_ANDROID_STANDALONE_RUNTIME=NOT_RUN' "$RUNNER_TEMP/m8-d1-host-$attempt.txt"
+            for gate in M8_D1_XLORIE_LOADED M8_D1_PRODUCTION_NATIVE_LOAD_AUTHORIZED M8_D1_PRODUCTION_RESTART_AUTHORIZED; do
+              grep -Fx "$gate=false" "$RUNNER_TEMP/m8-d1-host-$attempt.txt"
+            done
+          done
+          echo 'M8_D1_HOST_PROCESS_OWNERSHIP=PASS'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m8-d1-host-process-evidence
+          path: ${{ runner.temp }}/m8-d1-host-*.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-android-probe:
+    needs: supervisor-host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install pinned NDK
+        run: sdkmanager "ndk;29.0.14206865"
+      - name: Build standalone Android PIE and inspect dependencies and platform calls
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build-m8-isolated-native-runtime.sh '${{ matrix.abi }}' \
+            "$ANDROID_HOME/ndk/29.0.14206865" "$RUNNER_TEMP/m8-d1-${{ matrix.abi }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m8-d1-android-${{ matrix.abi }}
+          path: ${{ runner.temp }}/m8-d1-${{ matrix.abi }}/
+          if-no-files-found: error
+          retention-days: 14
+
+  hosted-android-runtime:
+    needs: build-android-probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: m8-d1-android-x86_64
+          path: ${{ runner.temp }}/m8-d1-runtime-artifact
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install disposable API 35 x86_64 emulator
+        run: sdkmanager "emulator" "system-images;android-35;google_apis;x86_64"
+      - name: Check exact artifact revision and execute standalone probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/m8-d1-runtime-artifact"
+          grep -Fx "GIT_HEAD=$(git rev-parse HEAD)" "$artifact/manifest.txt"
+          set +e
+          bash scripts/run-m8-isolated-native-emulator-ci.sh "$artifact" "$RUNNER_TEMP/m8-d1-runtime-evidence"
+          result=$?
+          set -e
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m8-d1-hosted-android-runtime-evidence
+          path: ${{ runner.temp }}/m8-d1-runtime-evidence/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,174 @@
+name: M8 Android two-peer process epoch diagnostic
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - '.github/workflows/m8-process-epoch.yml'
+      - 'app/build.gradle.kts'
+      - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'scripts/build-m8-epoch-role-diagnostic.sh'
+      - 'scripts/m8-lorie-process-role.*'
+      - 'scripts/m8-epoch-role-diagnostic*'
+      - 'scripts/test-m8-epoch-role-diagnostic.c'
+      - 'app/src/m8ProcessDiagnostic/**'
+      - 'app/src/m8ProcessDiagnosticTest/**'
+      - '**/M8ProcessEpoch.java'
+      - '**/M8ProcessEpochTest.java'
+  pull_request:
+    paths:
+      - '.github/workflows/m8-process-epoch.yml'
+      - 'app/build.gradle.kts'
+      - 'scripts/run-m8-process-epoch-ci.sh'
+      - 'scripts/build-m8-epoch-role-diagnostic.sh'
+      - 'scripts/m8-lorie-process-role.*'
+      - 'scripts/m8-epoch-role-diagnostic*'
+      - 'scripts/test-m8-epoch-role-diagnostic.c'
+      - 'app/src/m8ProcessDiagnostic/**'
+      - 'app/src/m8ProcessDiagnosticTest/**'
+      - '**/M8ProcessEpoch.java'
+      - '**/M8ProcessEpochTest.java'
+
+permissions:
+  contents: read
+
+jobs:
+  android-process-epoch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.6.0'
+      - name: Install SDK and verify sealed production boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          p=app/src/main/java/io/github/jdawg867/anvildesk/m8
+          python3 scripts/verify-m8-native-promotion-block.py \
+            app/src/main/AndroidManifest.xml "$p/M8X11ProcessService.java" \
+            "$p/M8NativeLoadingPolicy.java" scripts/verify-m8-secondary-process.py
+          gradle --no-daemon :app:testDebugUnitTest --tests '*M8ProcessEpochTest'
+          gradle --no-daemon :app:assembleDebug
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          "$aapt" dump xmltree app/build/outputs/apk/debug/app-debug.apk AndroidManifest.xml > "$RUNNER_TEMP/m8-normal-manifest.txt"
+          if grep -E 'M8EpochPeerService|M8EpochSupervisorService|m8d3server|m8d3renderer|m8d3supervisor' "$RUNNER_TEMP/m8-normal-manifest.txt"; then
+            echo "Diagnostic peer leaked into default APK" >&2
+            exit 1
+          fi
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/m8-normal-apk.entries"
+          if grep -Ei 'm8_epoch_role_diag|xlorie.*[.]so$' "$RUNNER_TEMP/m8-normal-apk.entries"; then
+            echo "Unexpected diagnostic/native candidate in normal APK" >&2
+            exit 1
+          fi
+          echo 'M8_D3_NORMAL_MANIFEST_ISOLATION=PASS'
+      - name: Verify native epoch bridge on host and build isolated diagnostic JNI
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -std=gnu11 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined \
+            -fno-sanitize-recover=all -fno-pie -no-pie \
+            scripts/m8-lorie-process-role.c scripts/m8-epoch-role-diagnostic.c \
+            scripts/test-m8-epoch-role-diagnostic.c -o "$RUNNER_TEMP/m8-d3c-host"
+          ASAN_OPTIONS=detect_leaks=0 timeout 20s "$RUNNER_TEMP/m8-d3c-host" | tee "$RUNNER_TEMP/m8-d3c-host.txt"
+          grep -Fx 'M8_D3C_NATIVE_EPOCH_ROLE_EXCLUSIVITY=PASS' "$RUNNER_TEMP/m8-d3c-host.txt"
+          bash scripts/build-m8-epoch-role-diagnostic.sh | tee "$RUNNER_TEMP/m8-d3c-elf.txt"
+          grep -Fx 'M8_D3C_DIAGNOSTIC_JNI_ELF_ISOLATION=PASS' "$RUNNER_TEMP/m8-d3c-elf.txt"
+      - name: Build dedicated diagnostic APK pair and inspect package identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -PanvildeskM8ProcessDiagnostic=true \
+            :app:assembleDebug :app:assembleDebugAndroidTest
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          target=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          "$aapt" dump badging "$target" | grep -F "package: name='io.github.jdawg867.anvildesk.m8processdiag'"
+          "$aapt" dump badging "$tests" | grep -F "package: name='io.github.jdawg867.anvildesk.m8processdiag.test'"
+          "$aapt" dump xmltree "$target" AndroidManifest.xml > "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F 'M8EpochPeerService$Server' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F 'M8EpochPeerService$Renderer' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F ':m8d3server' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F ':m8d3renderer' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F 'M8EpochSupervisorService' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          grep -F ':m8d3supervisor' "$RUNNER_TEMP/m8-diagnostic-manifest.txt"
+          # Scope the third service to the private diagnostic process.
+          python3 - "$RUNNER_TEMP/m8-diagnostic-manifest.txt" <<'PY'
+          from pathlib import Path
+          import sys
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          hits = [i for i, line in enumerate(lines) if 'M8EpochSupervisorService' in line and 'android:name' in line]
+          assert len(hits) == 1
+          i = hits[0]
+          lo = i
+          while lo > 0 and 'E: service' not in lines[lo]:
+              lo -= 1
+          hi = i + 1
+          while hi < len(lines) and 'E: ' not in lines[hi]:
+              hi += 1
+          block = '\n'.join(lines[lo:hi])
+          assert 'E: service' in block and ':m8d3supervisor' in block
+          assert 'android:exported' in block and '(type 0x12)0x0' in block
+          print('M8_D3D_SUPERVISOR_MANIFEST_ISOLATION=PASS')
+          PY
+          for apk in "$target" "$tests"; do
+            unzip -Z1 "$apk" > "$RUNNER_TEMP/$(basename "$apk").entries"
+            if grep -Ei '^lib/[^/]+/.*xlorie.*[.]so$' "$RUNNER_TEMP/$(basename "$apk").entries"; then
+              echo "Unexpected Xlorie package" >&2
+              exit 1
+            fi
+          done
+          grep -Fx 'lib/x86_64/libm8_epoch_role_diag.so' "$RUNNER_TEMP/$(basename "$target").entries"
+          test "$(grep -c 'libm8_epoch_role_diag[.]so$' "$RUNNER_TEMP/$(basename "$target").entries")" = 1
+          if grep -F 'libm8_epoch_role_diag.so' "$RUNNER_TEMP/$(basename "$tests").entries"; then
+            echo "Diagnostic bridge must live only in the opt-in peer target" >&2
+            exit 1
+          fi
+          unzip -p "$target" lib/x86_64/libm8_epoch_role_diag.so > "$RUNNER_TEMP/m8-d3c-apk.so"
+          cmp "$RUNNER_TEMP/m8-d3c-apk.so" app/build/generated/m8-epoch-role-diagnostic/debug/jniLibs/x86_64/libm8_epoch_role_diag.so
+          echo 'M8_D3_DIAGNOSTIC_APK_ISOLATION=PASS'
+          echo 'M8_D3C_DIAGNOSTIC_APK_NATIVE_ISOLATION=PASS'
+      - name: Confirm disposable runner and enable its KVM access
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == x86_64 ]]
+          [[ -z "$(adb devices | awk 'NR>1 && NF {print $1}')" ]]
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sudo chmod u+rw /dev/kvm
+      - name: Exercise Binder-to-native ownership and fresh three-process epoch recovery on a hosted emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: bash scripts/run-m8-process-epoch-ci.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m8-d3-process-epoch-evidence
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/androidTest-results/**
+            app/build/test-results/**
+            ${{ runner.temp }}/m8-*-manifest.txt
+            ${{ runner.temp }}/m8-d3c-host.txt
+            ${{ runner.temp }}/m8-d3c-elf.txt

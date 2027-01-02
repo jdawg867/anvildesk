@@ -1,0 +1,979 @@
+name: M8 isolated ARM64 namespace dependency and binding diagnostic APK
+
+on:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - '.github/workflows/m8-namespace-dependency-carrier.yml'
+      - 'scripts/audit-m8-lorie-api24-dependencies.py'
+  pull_request:
+    paths:
+      - '.github/workflows/m8-namespace-dependency-carrier.yml'
+      - 'scripts/audit-m8-lorie-api24-dependencies.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-carrier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install the same pinned NDK as D4E
+        run: sdkmanager "ndk;29.0.14206865"
+      - name: Compile isolated baseline, exact carrier and relocation-only binding witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import runpy
+          import struct
+          import subprocess
+
+          # Compile-only fixtures, not production or APK inputs.
+          # The carrier models DT_NEEDED only, not Xlorie's imports or behavior.
+          audit = runpy.run_path("scripts/audit-m8-lorie-api24-dependencies.py")
+          needed = [
+              "libGLESv2.so", "libandroid.so", "libmediandk.so", "liblog.so",
+              "libm.so", "libz.so", "libEGL.so", "libdl.so", "libc.so",
+          ]
+          ndk_version = "29.0.14206865"
+          if audit["NEEDED"] != needed or audit["NDK"] != ndk_version:
+              raise ValueError("D4E API-24 contract or NDK drift")
+          ndk = Path(os.environ["ANDROID_HOME"]) / "ndk" / ndk_version
+          if not re.search(r"^Pkg\.Revision\s*=\s*" + re.escape(ndk_version) + r"\s*$",
+                           (ndk / "source.properties").read_text(), re.M):
+              raise ValueError("Wrong installed NDK")
+          toolchain = ndk / "toolchains/llvm/prebuilt/linux-x86_64"
+          clang = toolchain / "bin/aarch64-linux-android24-clang"
+          readelf = toolchain / "bin/llvm-readelf"
+          stub_dir = toolchain / "sysroot/usr/lib/aarch64-linux-android/24"
+          work = Path(os.environ["RUNNER_TEMP"]) / "m8-namespace-carrier"
+          work.mkdir()
+          out = Path("m8-namespace-carrier-evidence")
+          out.mkdir()
+          stubs = {}
+          for name in needed:
+              stub = audit["elf"](stub_dir / name)
+              if stub["soname"] != name or not stub["exports"]:
+                  raise ValueError("Invalid public API-24 stub: " + name)
+              stubs[name] = stub["sha256"]
+
+          source = work / "carrier.c"
+          source.write_text(
+              "#ifndef PROBE_SYMBOL\n#error missing probe symbol\n#endif\n"
+              "__attribute__((visibility(\"default\"))) "
+              "unsigned PROBE_SYMBOL(void) { return 0x4d384e53u; }\n"
+              "#ifdef M8_CONTROL_CTOR\n"
+              "static volatile unsigned control;\n"
+              "__attribute__((constructor)) static void control_init(void) { control = 1; }\n"
+              "#endif\n"
+          )
+
+          def build(filename, soname, symbol, deps, extra=()):
+              elf = work / filename
+              subprocess.run([
+                  str(clang), "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+                  "-fvisibility=hidden", "-fno-stack-protector",
+                  "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                  "-nostdlib", "-Wl,--no-undefined", "-Wl,-z,now,-z,relro",
+                  "-Wl,-z,noexecstack", "-Wl,-soname," + soname,
+                  "-DPROBE_SYMBOL=" + symbol, *extra,
+                  str(source), "-o", str(elf), "-Wl,--no-as-needed",
+                  *(str(stub_dir / n) for n in deps),
+              ], check=True)
+              return elf
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+          def program_tags(path):
+              data = path.read_bytes()
+              h = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
+              require(h[0][:7] == b"\x7fELF\x02\x01\x01" and h[1:3] == (3, 183),
+                      "ELF identity mismatch")
+              require(h[9] == 56 and h[10] > 0 and h[5] + h[9]*h[10] <= len(data),
+                      "invalid program header table")
+              ph = [struct.unpack_from("<IIQQQQQQ", data, h[5] + i*h[9])
+                    for i in range(h[10])]
+              require(not any(p[0] in (3, 7) for p in ph), "interpreter or TLS segment")
+              require(not any(p[0] == 1 and p[1] & 3 == 3 for p in ph), "writable executable segment")
+              stacks = [p for p in ph if p[0] == 0x6474e551]
+              require(len(stacks) == 1 and not stacks[0][1] & 1, "executable or unspecified stack")
+              dynamic = [p for p in ph if p[0] == 2]
+              require(len(dynamic) == 1, "invalid PT_DYNAMIC count")
+              p = dynamic[0]
+              require(p[2] + p[5] <= len(data) and p[5] % 16 == 0, "invalid PT_DYNAMIC bounds")
+              tags = {}
+              for tag, value in struct.iter_unpack("<qQ", data[p[2]:p[2]+p[5]]):
+                  if tag == 0:
+                      break
+                  tags.setdefault(tag, []).append(value)
+              else:
+                  raise ValueError("unterminated PT_DYNAMIC")
+              return tags
+
+          def verify(path, soname, symbol, expected):
+              parsed = audit["elf"](path)
+              require(parsed["soname"] == soname, "SONAME mismatch")
+              require(parsed["needed"] == expected, "ordered DT_NEEDED mismatch")
+              require(not parsed["imports"], "unexpected undefined dynamic symbol")
+              require(not parsed["version_needs"], "unexpected symbol version need")
+              require(parsed["exports"] == [
+                  {"name": symbol, "version": None, "default": True, "type": 2}
+              ], "unexpected export or IFUNC")
+              tags = program_tags(path)
+              prohibited = {
+                  2, 7, 8, 9, 12, 13, 15, 17, 18, 19, 20, 22, 23,
+                  25, 26, 27, 28, 29, 32, 33, 35, 36, 37,
+                  0x6000000f, 0x60000010, 0x60000011, 0x60000012,
+                  0x6fffe000, 0x6fffe001, 0x6fffe003,
+                  0x6ffffff9, 0x6ffffffa,
+              }
+              require(not prohibited.intersection(tags),
+                      "automatic initializer, relocation, or search path tag")
+              require(all(v & ~8 == 0 for v in tags.get(30, [])),
+                      "unexpected DT_FLAGS")
+              require(all(v & ~1 == 0 for v in tags.get(0x6ffffffb, [])),
+                      "unexpected DT_FLAGS_1")
+              return {
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "soname": soname, "ordered_needed": expected,
+                  "exported_sentinel": symbol, "undefined_dynamic_symbols": 0,
+                  "automatic_initializer_or_fini_tags": 0,
+                  "dynamic_relocation_tags": 0, "dynamic_tags": sorted(tags),
+              }
+
+          baseline_so = "libanvildesk_m8_namespace_baseline.so"
+          carrier_so = "libanvildesk_m8_namespace_carrier.so"
+          baseline_symbol = "anvildesk_m8_namespace_baseline_cookie"
+          carrier_symbol = "anvildesk_m8_namespace_carrier_cookie"
+          baseline = build(baseline_so, baseline_so, baseline_symbol, [])
+          carrier = build(carrier_so, carrier_so, carrier_symbol, needed)
+          baseline_result = verify(baseline, baseline_so, baseline_symbol, [])
+          carrier_result = verify(carrier, carrier_so, carrier_symbol, needed)
+          print("M8_D4F_R7_BASELINE_STATIC_CONTRACT=PASS")
+          print("M8_D4F_R7_CARRIER_ORDERED_NEEDED=9/9")
+          print("M8_D4F_R7_CARRIER_NO_OWN_AUTOMATIC_INIT_OR_RELOCATIONS=PASS")
+
+          def reject(label, path, reason):
+              try:
+                  verify(path, carrier_so, carrier_symbol, needed)
+              except ValueError as exc:
+                  require(reason in str(exc), f"{label}: wrong rejection: {exc}")
+                  print(f"M8_D4F_R7_NEGATIVE_CONTROL_{label}=PASS")
+                  return label
+              raise ValueError("Unsafe mutation accepted: " + label)
+
+          controls = [
+              reject("MISSING_ROOT", build("missing.so", carrier_so, carrier_symbol,
+                                            needed[:-1]), "ordered DT_NEEDED mismatch"),
+              reject("REORDERED_ROOTS", build("reordered.so", carrier_so, carrier_symbol,
+                                               list(reversed(needed))), "ordered DT_NEEDED mismatch"),
+              reject("WRONG_SONAME", build("wrong.so", "wrong.so", carrier_symbol,
+                                           needed), "SONAME mismatch"),
+              reject("OWN_CONSTRUCTOR", build("constructor.so", carrier_so, carrier_symbol,
+                                               needed, ("-DM8_CONTROL_CTOR",)),
+                     "automatic initializer, relocation, or search path tag"),
+              reject("SEARCH_PATH", build("runpath.so", carrier_so, carrier_symbol,
+                                           needed, ("-Wl,-rpath,/m8-control",)),
+                     "automatic initializer, relocation, or search path tag"),
+          ]
+
+
+          # R14: use the six exact strong, unversioned Xlorie zlib imports
+          # identified by R13, but do not include or execute Xlorie.
+          binding_so = "libanvildesk_m8_namespace_binding.so"
+          binding_symbols = ["inflateInit2_", "inflate", "inflateEnd",
+                             "gzopen", "gzclose", "gzgetc"]
+          binding_jni = ("Java_io_github_jdawg867_anvildesk_m8namespacediag_"
+                         "NamespaceInstrumentation_bindingProviders")
+          binding_source = work / "binding.c"
+          binding_source.write_text(r'''
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <jni.h>
+          #include <zlib.h>
+          #define SLOT(n) static __typeof__(&n) volatile slot_##n __attribute__((used)) = &n
+          SLOT(inflateInit2_);
+          SLOT(inflate);
+          SLOT(inflateEnd);
+          SLOT(gzopen);
+          SLOT(gzclose);
+          SLOT(gzgetc);
+          #ifdef M8_BINDING_EXTRA_IMPORT
+          SLOT(zlibVersion);
+          #endif
+          #ifdef M8_BINDING_CTOR
+          static volatile int control;
+          __attribute__((constructor)) static void control_init(void) { control = 1; }
+          #endif
+
+          static int put(JNIEnv *env, jobjectArray out, jint i, const char *value) {
+              jstring str = (*env)->NewStringUTF(env, value);
+              if (!str) return 0;
+              (*env)->SetObjectArrayElement(env, out, i, str);
+              (*env)->DeleteLocalRef(env, str);
+              return !(*env)->ExceptionCheck(env);
+          }
+
+          static int report(JNIEnv *env, jobjectArray out, jint i, const void *address) {
+              Dl_info info;
+              if (!address || !dladdr(address, &info) || !info.dli_fname) return 0;
+              return put(env, out, i, info.dli_fname)
+                  && put(env, out, i + 1, info.dli_sname ? info.dli_sname : "")
+                  && put(env, out, i + 2, info.dli_saddr == address ? "true" : "false");
+          }
+
+          JNIEXPORT jobjectArray JNICALL
+          Java_io_github_jdawg867_anvildesk_m8namespacediag_NamespaceInstrumentation_bindingProviders(
+                  JNIEnv *env, jclass ignored) {
+              (void)ignored;
+              jclass str = (*env)->FindClass(env, "java/lang/String");
+              if (!str) return 0;
+              jobjectArray out = (*env)->NewObjectArray(env, 18, str, 0);
+              if (!out) return 0;
+              // Read relocated volatile slots; never invoke their targets.
+              if (!report(env, out, 0, (const void *)slot_inflateInit2_)
+                  || !report(env, out, 3, (const void *)slot_inflate)
+                  || !report(env, out, 6, (const void *)slot_inflateEnd)
+                  || !report(env, out, 9, (const void *)slot_gzopen)
+                  || !report(env, out, 12, (const void *)slot_gzclose)
+                  || !report(env, out, 15, (const void *)slot_gzgetc)) return 0;
+              return out;
+          }
+          ''')
+
+          def build_binding(filename, extra=()):
+              target = work / filename
+              subprocess.run([
+                  str(clang), "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+                  "-fvisibility=hidden", "-fno-stack-protector",
+                  "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                  "-nostdlib", "-Wl,--no-undefined", "-Wl,-z,now,-z,relro",
+                  "-Wl,-z,noexecstack", "-Wl,--pack-dyn-relocs=none",
+                  "-Wl,-soname," + binding_so, *extra,
+                  str(binding_source), "-o", str(target), "-Wl,--no-as-needed",
+                  *(str(stub_dir / n) for n in needed),
+              ], check=True)
+              return target
+
+          def verify_binding(path):
+              parsed = audit["elf"](path)
+              require(parsed["soname"] == binding_so, "binding SONAME mismatch")
+              require(parsed["needed"] == needed, "binding ordered DT_NEEDED mismatch")
+              require(parsed["exports"] == [
+                  {"name": binding_jni, "version": None, "default": True, "type": 2}
+              ], "binding unexpected export or IFUNC")
+              imports = {i["name"]: i for i in parsed["imports"]}
+              require(len(parsed["imports"]) == len(imports) == 7
+                      and set(imports) == set(binding_symbols) | {"dladdr"},
+                      "binding unexpected import set")
+              for name in binding_symbols:
+                  i = imports[name]
+                  require(i["weak"] is False and i["type"] == 2
+                          and i["provider"] is None and i["version"] is None,
+                          "binding strong unversioned FUNC import mismatch: " + name)
+                  require(any(e["name"] == name and e["version"] is None
+                              and e["type"] == 2 and e["default"]
+                              for e in audit["elf"](stub_dir / "libz.so")["exports"]),
+                          "binding API24 zlib stub mismatch: " + name)
+              i = imports["dladdr"]
+              require(i["weak"] is False and i["type"] == 2
+                      and i["provider"] in (None, "libdl.so")
+                      and any(e["name"] == "dladdr" and e["version"] == i["version"]
+                              and e["type"] == 2 and e["default"]
+                              for e in audit["elf"](stub_dir / "libdl.so")["exports"]),
+                      "binding dladdr stub mismatch")
+              require(parsed["version_needs"] == (
+                  [["libdl.so", i["version"]]] if i["version"] is not None else []),
+                  "binding unexpected version needs")
+              tags = program_tags(path)
+              prohibited = {
+                  12, 13, 15, 16, 17, 18, 19, 22, 25, 26, 27, 28, 29, 32, 33,
+                  35, 36, 37, 0x6000000f, 0x60000010, 0x60000011, 0x60000012,
+                  0x6fffe000, 0x6fffe001, 0x6fffe003, 0x6ffffff9, 0x6ffffffa,
+              }
+              require(not prohibited.intersection(tags), "binding initializer or prohibited tag")
+              require(all(v & ~8 == 0 for v in tags.get(30, []))
+                      and all(v & ~1 == 0 for v in tags.get(0x6ffffffb, [])),
+                      "binding unexpected dynamic flags")
+              require(any(v & 8 for v in tags.get(30, []))
+                      or any(v & 1 for v in tags.get(0x6ffffffb, []))
+                      or 24 in tags, "binding lacks eager relocation flag")
+
+              # Verify the actual dynamic relocation tables, not a formatted report.
+              data = path.read_bytes()
+              h = struct.unpack_from("<16sHHIQQQIHHHHHH", data)
+              segments = [struct.unpack_from("<IIQQQQQQ", data, h[5] + j*h[9])
+                          for j in range(h[10])]
+              def tag(n):
+                  require(len(tags.get(n, [])) == 1, "binding missing/duplicate dynamic tag")
+                  return tags[n][0]
+              def table(addr, size):
+                  matches = [p for p in segments if p[0] == 1 and
+                             p[3] <= addr and addr + size <= p[3] + p[5]]
+                  require(len(matches) == 1 and size > 0 and size % 24 == 0,
+                          "binding invalid relocation table")
+                  p = matches[0]
+                  offset = p[2] + addr - p[3]
+                  require(offset + size <= len(data), "binding relocation table out of bounds")
+                  return list(struct.iter_unpack("<QQq", data[offset:offset+size]))
+              require(tag(9) == 24 and tag(20) == 7, "binding requires RELA encoding")
+              relas = table(tag(7), tag(8))
+              plts = table(tag(23), tag(2))
+              require(len(relas) == 6 and len(plts) == 1, "binding relocation count mismatch")
+              require(len({r[0] for r in relas + plts}) == 7, "binding duplicate relocation target")
+              by_index = {i["index"]: n for n, i in imports.items()}
+              def relocation(r, kind):
+                  offset, info, addend = r
+                  require(info & 0xffffffff == kind and addend == 0
+                          and (info >> 32) in by_index and offset % 8 == 0,
+                          "binding relocation type/index/addend mismatch")
+                  require(any(p[0] == 1 and p[1] & 2 and p[3] <= offset
+                              and offset + 8 <= p[3] + p[6] for p in segments),
+                          "binding relocation target outside writable mapping")
+                  return by_index[info >> 32]
+              require(sorted(relocation(r, 257) for r in relas) == sorted(binding_symbols),
+                      "binding ABS64 symbol mismatch")
+              require(relocation(plts[0], 1026) == "dladdr",
+                      "binding JUMP_SLOT symbol mismatch")
+              return {
+                  "sha256": parsed["sha256"], "soname": binding_so,
+                  "ordered_needed": needed,
+                  "source_sha256": hashlib.sha256(binding_source.read_bytes()).hexdigest(),
+                  "jni_export": binding_jni, "zlib_symbols": binding_symbols,
+                  "imports": parsed["imports"], "version_needs": parsed["version_needs"],
+                  "relocations": {"R_AARCH64_ABS64": binding_symbols,
+                                  "R_AARCH64_JUMP_SLOT": ["dladdr"]},
+                  "automatic_initializer_or_fini_tags": 0,
+                  "dynamic_tags": sorted(tags),
+                  "target_functions_invoked_by_source": False,
+                  "ifunc_provider_resolution_review_required": True,
+                  "device_binding_verified": False,
+              }
+
+          binding = build_binding(binding_so)
+          binding_result = verify_binding(binding)
+          binding_controls = []
+          for label, flags, reason in (
+              ("EXTRA_IMPORT", ("-DM8_BINDING_EXTRA_IMPORT",), "binding unexpected import set"),
+              ("OWN_CONSTRUCTOR", ("-DM8_BINDING_CTOR",), "binding initializer or prohibited tag"),
+              ("SEARCH_PATH", ("-Wl,-rpath,/m8-control",), "binding initializer or prohibited tag"),
+          ):
+              try:
+                  verify_binding(build_binding("binding-control-" + label + ".so", flags))
+              except ValueError as exc:
+                  require(reason in str(exc), f"{label}: wrong rejection: {exc}")
+                  binding_controls.append(label)
+                  print("M8_D4F_R14_BINDING_NEGATIVE_CONTROL_" + label + "=PASS")
+              else:
+                  raise ValueError("Unsafe binding mutation accepted: " + label)
+          print("M8_D4F_R14_BINDING_STATIC_CONTRACT=PASS")
+          print("M8_D4F_R14_BINDING_ABS64_RELOCATIONS=6/6")
+          print("M8_D4F_R14_BINDING_DLADDR_JUMP_SLOT=1/1")
+          print("M8_D4F_R14_BINDING_NEGATIVE_CONTROLS=3/3")
+          (out / "binding-source.c").write_bytes(binding_source.read_bytes())
+
+          for label, binary in (("baseline", baseline), ("carrier", carrier), ("binding", binding)):
+              for name, options in (
+                  ("header", ["-h"]), ("program", ["-l"]),
+                  ("dynamic", ["-d"]), ("dynsym", ["--dyn-syms"]),
+                  ("relocations", ["-r"]), ("versions", ["-V"]),
+              ):
+                  with (out / f"{label}-{name}.txt").open("w") as stream:
+                      subprocess.run([str(readelf), *options, str(binary)],
+                                     stdout=stream, check=True)
+
+          result = {
+              "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "source_file_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+              "ndk_revision": ndk_version,
+              "abi": "arm64-v8a", "api": 24, "stubs": stubs,
+              "baseline": baseline_result, "carrier": carrier_result,
+              "binding": binding_result, "binding_negative_controls": binding_controls,
+              "static_binding_contract_pass": True,
+              "negative_controls": controls, "static_carrier_contract_pass": True,
+              "diagnostic_apk_built": False, "diagnostic_load_authorized": False,
+              "real_xlorie_loaded": False, "real_xlorie_load_authorized": False,
+              "device_linker_namespace_verified": False,
+              "device_transitive_dependency_closure_verified": False,
+              "transitive_symbol_resolution_verified": False,
+              "platform_constructor_effects_verified": False,
+              "production_native_load_authorized": False,
+              "production_restart_authorized": False,
+          }
+          (out / "namespace-carrier-contract.json").write_text(
+              json.dumps(result, indent=2, sort_keys=True) + "\n")
+          print("M8_D4F_R7_NEGATIVE_CONTROLS=5/5")
+          print("M8_D4F_R7_STATIC_CARRIER_CONTRACT=PASS")
+          print("M8_D4F_R7_DEVICE_LOAD_AUTHORIZED=false")
+          print("M8_D4F_R7_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false")
+          PY
+      - name: Upload static reports only
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-namespace-carrier-static-evidence
+          path: m8-namespace-carrier-evidence/
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned APK build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Package and verify isolated test-only namespace and binding diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import zipfile
+
+          def require(ok, message):
+              if not ok:
+                  raise ValueError(message)
+
+          def sha(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+          def command(*args, capture=False):
+              result = subprocess.run([str(a) for a in args], check=True,
+                                      text=True, stdout=subprocess.PIPE if capture else None)
+              return result.stdout if capture else None
+
+          # Entire package is generated outside the production source tree.
+          package = "io.github.jdawg867.anvildesk.m8namespacediag"
+          runner = package + ".NamespaceInstrumentation"
+          native_names = [
+              "libanvildesk_m8_namespace_baseline.so",
+              "libanvildesk_m8_namespace_carrier.so",
+              "libanvildesk_m8_namespace_binding.so",
+          ]
+          sdk = Path(os.environ["ANDROID_HOME"])
+          bt = sdk / "build-tools/36.0.0"
+          android_jar = sdk / "platforms/android-36/android.jar"
+          carrier_dir = Path(os.environ["RUNNER_TEMP"]) / "m8-namespace-carrier"
+          contract_file = Path("m8-namespace-carrier-evidence/namespace-carrier-contract.json")
+          contract = json.loads(contract_file.read_text())
+          head = command("git", "rev-parse", "HEAD", capture=True).strip()
+          require(contract["source_sha"] == head, "carrier source provenance mismatch")
+          require(contract["static_carrier_contract_pass"] is True, "carrier gate missing")
+          require(len(contract["negative_controls"]) == 5, "carrier controls missing")
+          require(contract["diagnostic_load_authorized"] is False, "unexpected load authorization")
+          require(contract["production_native_load_authorized"] is False, "production authorization drift")
+          require(contract["baseline"]["ordered_needed"] == [], "baseline dependency drift")
+          require(len(contract["carrier"]["ordered_needed"]) == 9, "carrier dependency drift")
+          require(contract["static_binding_contract_pass"] is True, "binding gate missing")
+          require(len(contract["binding_negative_controls"]) == 3, "binding controls missing")
+          require(contract["binding"]["ordered_needed"] == contract["carrier"]["ordered_needed"],
+                  "binding dependency order drift")
+          for key, name in zip(("baseline", "carrier", "binding"), native_names):
+              require(contract[key]["soname"] == name, "carrier SONAME mismatch")
+              require(sha(carrier_dir / name) == contract[key]["sha256"],
+                      "carrier bytes differ from audited object")
+
+          work = Path(os.environ["RUNNER_TEMP"]) / "m8-namespace-apk"
+          out = Path("m8-namespace-apk-evidence")
+          work.mkdir()
+          out.mkdir()
+          classes = work / "classes"
+          dex = work / "dex"
+          classes.mkdir()
+          dex.mkdir()
+          manifest = work / "AndroidManifest.xml"
+          manifest.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
+              f'    package="{package}" android:versionCode="3" android:versionName="0.3-r14">\n'
+              '    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>\n'
+              '    <application android:label="AnvilDesk M8 namespace diagnostic"\n'
+              '        android:testOnly="true" android:debuggable="true"\n'
+              '        android:allowBackup="false" android:extractNativeLibs="true"/>\n'
+              f'    <instrumentation android:name="{runner}"\n'
+              f'        android:targetPackage="{package}" android:functionalTest="true"\n'
+              '        android:label="Isolated namespace diagnostic"/>\n'
+              '</manifest>\n'
+          )
+
+          source = work / "NamespaceInstrumentation.java"
+          source.write_text(r'''
+          package io.github.jdawg867.anvildesk.m8namespacediag;
+
+          import android.app.Activity;
+          import android.app.Instrumentation;
+          import android.os.Bundle;
+          import android.os.Process;
+          import java.io.BufferedReader;
+          import java.io.FileReader;
+          import java.io.IOException;
+          import java.util.TreeSet;
+
+          // No application component or static initializer loads any DSO.
+          // Only an explicitly opted-in instrumentation invocation can attempt one mode.
+          public final class NamespaceInstrumentation extends Instrumentation {
+              private static final String PACKAGE =
+                  "io.github.jdawg867.anvildesk.m8namespacediag";
+              private static final String BASELINE = "anvildesk_m8_namespace_baseline";
+              private static final String CARRIER = "anvildesk_m8_namespace_carrier";
+              private static final String BINDING = "anvildesk_m8_namespace_binding";
+              private static native String[] bindingProviders();
+              private Bundle request;
+
+              @Override public void onCreate(Bundle args) {
+                  super.onCreate(args);
+                  request = args == null ? new Bundle() : new Bundle(args);
+                  start();
+              }
+
+              private static TreeSet<String> snapshot() throws IOException {
+                  try (BufferedReader reader = new BufferedReader(
+                           new FileReader("/proc/self/maps"))) {
+                      return NamespaceMappingSnapshot.read(reader);
+                  }
+              }
+
+              private static void putSnapshot(Bundle result, String phase,
+                                              TreeSet<String> paths) throws IOException {
+                  result.putString("M8_NAMESPACE_MAPS_" + phase + "_B64",
+                                   NamespaceMappingSnapshot.encode(paths));
+                  result.putInt("M8_NAMESPACE_MAPS_" + phase + "_COUNT", paths.size());
+              }
+
+              @Override public void onStart() {
+                  Bundle result = new Bundle();
+                  result.putString("M8_NAMESPACE_DEVICE_LOAD_ATTEMPTED", "false");
+                  result.putString("M8_NAMESPACE_BINDING_QUERY_ATTEMPTED", "false");
+                  result.putString("M8_NAMESPACE_REAL_XLORIE_LOADED", "false");
+                  result.putString("M8_NAMESPACE_PRODUCTION_LOAD_AUTHORIZED", "false");
+                  String mode = request.getString("mode", "");
+                  String nonce = request.getString("nonce", "");
+                  result.putString("M8_NAMESPACE_MODE", mode);
+                  result.putString("M8_NAMESPACE_NONCE", nonce);
+                  result.putInt("M8_NAMESPACE_PID", Process.myPid());
+                  boolean isBinding = "binding".equals(mode);
+                  String approval = isBinding ? "M8_NAMESPACE_BINDING_DIAGNOSTIC_ONLY"
+                                              : "M8_NAMESPACE_DIAGNOSTIC_ONLY";
+                  if (!approval.equals(request.getString("approval", "")) ||
+                      !nonce.matches("[A-Za-z0-9_-]{16,64}") ||
+                      !("baseline".equals(mode) || "carrier".equals(mode) || isBinding) ||
+                      !PACKAGE.equals(getTargetContext().getPackageName()) ||
+                      !PACKAGE.equals(getContext().getPackageName()) ||
+                      !Process.is64Bit()) {
+                      result.putString("M8_NAMESPACE_RESULT", "DENIED");
+                      finish(Activity.RESULT_CANCELED, result);
+                      return;
+                  }
+
+                  String selected = isBinding ? BINDING : ("baseline".equals(mode) ? BASELINE : CARRIER);
+                  try {
+                      NamespaceMappingSnapshot.encode(new TreeSet<String>());
+                      TreeSet<String> before = snapshot();
+                      result.putString("M8_NAMESPACE_MAPS_FORMAT",
+                                       NamespaceMappingSnapshot.FORMAT);
+                      putSnapshot(result, "BEFORE", before);
+                      if (!NamespaceMappingSnapshot.matching(before, BASELINE).isEmpty()
+                              || !NamespaceMappingSnapshot.matching(before, CARRIER).isEmpty()
+                              || !NamespaceMappingSnapshot.matching(before, BINDING).isEmpty()) {
+                          result.putString("M8_NAMESPACE_RESULT", "PRELOADED_DENIED");
+                          finish(Activity.RESULT_CANCELED, result);
+                          return;
+                      }
+                      result.putString("M8_NAMESPACE_PRELOAD_CHECK", "PASS");
+                      result.putString("M8_NAMESPACE_DEVICE_LOAD_ATTEMPTED", "true");
+                      System.loadLibrary(selected);
+                      TreeSet<String> after = snapshot();
+                      putSnapshot(result, "AFTER", after);
+                      TreeSet<String> loaded = NamespaceMappingSnapshot.matching(after, selected);
+                      if (loaded.size() != 1
+                              || !loaded.first().endsWith("/lib" + selected + ".so")
+                              || (!BASELINE.equals(selected) && !NamespaceMappingSnapshot.matching(after, BASELINE).isEmpty())
+                              || (!CARRIER.equals(selected) && !NamespaceMappingSnapshot.matching(after, CARRIER).isEmpty())
+                              || (!BINDING.equals(selected) && !NamespaceMappingSnapshot.matching(after, BINDING).isEmpty())) {
+                          result.putString("M8_NAMESPACE_RESULT", "MAP_REVIEW_REQUIRED");
+                          finish(Activity.RESULT_CANCELED, result);
+                          return;
+                      }
+                      result.putString("M8_NAMESPACE_SELECTED_MAPPING", loaded.first());
+                      result.putString("M8_NAMESPACE_MAPS_CAPTURE", "PASS");
+                      if (isBinding) {
+                          result.putString("M8_NAMESPACE_BINDING_QUERY_ATTEMPTED", "true");
+                          String[] values = bindingProviders();
+                          String[] symbols = {"inflateInit2_", "inflate", "inflateEnd",
+                                              "gzopen", "gzclose", "gzgetc"};
+                          if (values == null || values.length != symbols.length * 3)
+                              throw new IOException("incomplete binding report");
+                          for (int i = 0; i < symbols.length; i++) {
+                              String path = values[i * 3];
+                              String symbol = values[i * 3 + 1];
+                              String atStart = values[i * 3 + 2];
+                              if (path == null || !path.startsWith("/") || path.length() > 4096
+                                      || path.matches("(?s).*\\p{Cntrl}.*")
+                                      || symbol == null || symbol.length() > 512
+                                      || symbol.matches("(?s).*\\p{Cntrl}.*")
+                                      || !("true".equals(atStart) || "false".equals(atStart)))
+                                  throw new IOException("invalid binding observation");
+                              String key = "M8_NAMESPACE_BINDING_" + symbols[i];
+                              result.putString(key + "_PATH", path);
+                              result.putString(key + "_SYMBOL", symbol);
+                              result.putString(key + "_AT_SYMBOL_START", atStart);
+                          }
+                          result.putString("M8_NAMESPACE_BINDING_QUERY", "PASS");
+                      }
+                      result.putString("M8_NAMESPACE_RESULT", "LOAD_RETURNED");
+                      finish(Activity.RESULT_OK, result);
+                  } catch (IOException | RuntimeException | UnsatisfiedLinkError error) {
+                      result.putString("M8_NAMESPACE_RESULT", "LOAD_REVIEW_REQUIRED");
+                      result.putString("M8_NAMESPACE_ERROR", error.getClass().getName()
+                              + ": " + String.valueOf(error.getMessage()));
+                      finish(Activity.RESULT_CANCELED, result);
+                  }
+              }
+          }
+          ''')
+
+          # This helper uses only Java I/O and collection operations. The evidence
+          # is an observation of mapped file paths, not a linker namespace graph.
+          mapping_source = work / "NamespaceMappingSnapshot.java"
+          mapping_source.write_text(r'''
+          package io.github.jdawg867.anvildesk.m8namespacediag;
+
+          import java.io.BufferedReader;
+          import java.io.IOException;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Base64;
+          import java.util.TreeSet;
+
+          final class NamespaceMappingSnapshot {
+              static final String FORMAT =
+                  "BASE64_UTF8_LF_SORTED_UNIQUE_ABSOLUTE_SO_OR_APK_PATHS_V1";
+              static final int MAX_PATHS = 1024;
+              static final int MAX_UTF8_BYTES = 65536;
+
+              private NamespaceMappingSnapshot() {}
+
+              static TreeSet<String> read(BufferedReader reader) throws IOException {
+                  TreeSet<String> paths = new TreeSet<>();
+                  int bytes = 0;
+                  String line;
+                  while ((line = reader.readLine()) != null) {
+                      String[] fields = line.split("\\s+", 6);
+                      if (fields.length < 5
+                              || !fields[0].matches("[0-9a-fA-F]+-[0-9a-fA-F]+")
+                              || !fields[1].matches("[r-][w-][x-][ps]")
+                              || !fields[2].matches("[0-9a-fA-F]+")
+                              || !fields[3].matches("[0-9a-fA-F]+:[0-9a-fA-F]+")
+                              || !fields[4].matches("[0-9]+")) {
+                          throw new IOException("Malformed process maps row");
+                      }
+                      if (fields.length != 6 || fields[4].matches("0+")) continue;
+                      String path = fields[5];
+                      if (!path.startsWith("/")) continue;
+                      if (!(path.endsWith(".so") || path.endsWith(".so (deleted)")
+                              || path.endsWith(".apk") || path.endsWith(".apk (deleted)"))) {
+                          continue;
+                      }
+                      if (paths.add(path)) {
+                          bytes += path.getBytes(StandardCharsets.UTF_8).length + 1;
+                          if (paths.size() > MAX_PATHS || bytes > MAX_UTF8_BYTES) {
+                              throw new IOException("Process mapping evidence exceeds bound");
+                          }
+                      }
+                  }
+                  return paths;
+              }
+
+              static TreeSet<String> matching(TreeSet<String> paths, String name) {
+                  TreeSet<String> found = new TreeSet<>();
+                  String suffix = "/lib" + name + ".so";
+                  for (String path : paths) {
+                      if (path.endsWith(suffix) || path.endsWith(suffix + " (deleted)")) {
+                          found.add(path);
+                      }
+                  }
+                  return found;
+              }
+
+              static String encode(TreeSet<String> paths) throws IOException {
+                  byte[] data = String.join("\n", paths).getBytes(StandardCharsets.UTF_8);
+                  if (paths.size() > MAX_PATHS || data.length > MAX_UTF8_BYTES) {
+                      throw new IOException("Process mapping encoding exceeds bound");
+                  }
+                  return Base64.getEncoder().encodeToString(data);
+              }
+          }
+          ''')
+
+          # Host-side parser tests; no device, native library load, or Android
+          # Instrumentation instance is involved. Test classes are not packaged.
+          test_source = work / "NamespaceMappingSnapshotTest.java"
+          test_source.write_text(r'''
+          package io.github.jdawg867.anvildesk.m8namespacediag;
+
+          import java.io.BufferedReader;
+          import java.io.IOException;
+          import java.io.StringReader;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Base64;
+          import java.util.TreeSet;
+
+          public final class NamespaceMappingSnapshotTest {
+              private static void check(String name, boolean value) {
+                  if (!value) throw new AssertionError(name);
+                  System.out.println("M8_D4F_R11_MAPPING_CONTROL_" + name + "=PASS");
+              }
+
+              private static String row(String path) {
+                  return "1234-5678 r-xp 00000000 fd:00 123 " + path + "\n";
+              }
+
+              private static TreeSet<String> parse(String text) throws IOException {
+                  return NamespaceMappingSnapshot.read(
+                      new BufferedReader(new StringReader(text)));
+              }
+
+              private static boolean rejects(String text) {
+                  try {
+                      parse(text);
+                      return false;
+                  } catch (IOException expected) {
+                      return true;
+                  }
+              }
+
+              public static void main(String[] args) throws IOException {
+                  String system = "/system/lib64/libsample.so";
+                  String apex = "/apex/test/lib64/libsample.so";
+                  String apk = "/data/app/test/base.apk";
+                  String embedded = apk + "!/lib/arm64/libembedded.so";
+                  String spaced = "/vendor/lib64/lib with space.so";
+                  String deleted = "/system/lib64/libgone.so (deleted)";
+                  TreeSet<String> paths = parse(row(system) + row(system)
+                      + row(apex) + row(apk) + row(embedded) + row(spaced) + row(deleted)
+                      + "1234-5678 rw-p 00000000 00:00 0 [anon:dalvik]\n"
+                      + "1234-5678 rw-p 00000000 00:00 0 /fake/libzero.so\n"
+                      + "1234-5678 rw-p 00000000 00:00 0\n"
+                      + row("/system/framework/boot.art"));
+                  check("DEDUPLICATION_FILTER", paths.size() == 6 && paths.contains(system));
+                  check("DISTINCT_PROVIDER_PATHS",
+                        NamespaceMappingSnapshot.matching(paths, "sample").size() == 2);
+                  check("APK_AND_EMBEDDED", paths.contains(apk) && paths.contains(embedded));
+                  check("SPACES", paths.contains(spaced));
+                  check("DELETED", paths.contains(deleted)
+                        && NamespaceMappingSnapshot.matching(paths, "gone").size() == 1);
+                  check("EMPTY", parse("").isEmpty());
+                  check("MALFORMED", rejects("not a maps row\n"));
+                  StringBuilder count = new StringBuilder();
+                  for (int i = 0; i <= NamespaceMappingSnapshot.MAX_PATHS; i++) {
+                      count.append(row("/system/lib64/lib" + i + ".so"));
+                  }
+                  check("COUNT_BOUND", rejects(count.toString()));
+                  StringBuilder huge = new StringBuilder("/system/lib64/");
+                  for (int i = 0; i < NamespaceMappingSnapshot.MAX_UTF8_BYTES; i++) {
+                      huge.append("a");
+                  }
+                  huge.append(".so");
+                  check("BYTE_BOUND", rejects(row(huge.toString())));
+                  String encoded = NamespaceMappingSnapshot.encode(paths);
+                  check("ENCODING", !encoded.contains("\n")
+                        && new String(Base64.getDecoder().decode(encoded),
+                                      StandardCharsets.UTF_8).equals(String.join("\n", paths)));
+                  System.out.println("M8_D4F_R11_MAPPING_PARSER_CONTROLS=10/10");
+              }
+          }
+          ''')
+          test_classes = work / "test-classes"
+          test_classes.mkdir()
+          command("javac", "--release", "8", "-d", test_classes,
+                  mapping_source, test_source)
+          parser_report = command("java", "-cp", test_classes,
+                                  package + ".NamespaceMappingSnapshotTest", capture=True)
+          print(parser_report, end="")
+          (out / "mapping-parser-tests.txt").write_text(parser_report)
+          parser_controls = re.findall(r"^M8_D4F_R11_MAPPING_CONTROL_([A-Z_]+)=PASS$",
+                                       parser_report, re.M)
+          require(set(parser_controls) == {
+              "DEDUPLICATION_FILTER", "DISTINCT_PROVIDER_PATHS", "APK_AND_EMBEDDED",
+              "SPACES", "DELETED", "EMPTY", "MALFORMED", "COUNT_BOUND",
+              "BYTE_BOUND", "ENCODING",
+          } and len(parser_controls) == 10, "mapping parser controls incomplete")
+
+          command("javac", "--release", "8", "-classpath", android_jar,
+                  "-d", classes, source, mapping_source)
+          jar = work / "diagnostic-classes.jar"
+          command("jar", "cf", jar, "-C", classes, ".")
+          command(bt / "d8", "--min-api", "28", "--lib", android_jar,
+                  "--output", dex, jar)
+          class_dex = dex / "classes.dex"
+          require(class_dex.is_file(), "missing diagnostic DEX")
+          require(sorted(p.name for p in dex.glob("*.dex")) == ["classes.dex"],
+                  "unexpected multidex")
+          descriptors = command(bt / "dexdump", "-f", class_dex, capture=True)
+          (out / "dexdump.txt").write_text(descriptors)
+          expected_classes = sorted([
+              "L" + runner.replace(".", "/") + ";",
+              "L" + package.replace(".", "/") + "/NamespaceMappingSnapshot;",
+          ])
+          require(sorted(re.findall(r"Class descriptor\s*:\s*'([^']+)'", descriptors))
+                  == expected_classes, "unexpected DEX classes")
+
+          unsigned = work / "unsigned.apk"
+          command(bt / "aapt2", "link", "-I", android_jar,
+                  "--manifest", manifest, "-o", unsigned)
+          with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_STORED) as archive:
+              archive.write(class_dex, "classes.dex")
+              for name in native_names:
+                  archive.write(carrier_dir / name, "lib/arm64-v8a/" + name)
+
+          aligned = work / "aligned.apk"
+          command(bt / "zipalign", "-P", "16", "-f", "4", unsigned, aligned)
+          key = work / "ephemeral-test.jks"
+          command("keytool", "-genkeypair", "-keystore", key, "-storepass", "android",
+                  "-keypass", "android", "-alias", "m8diagnostic", "-keyalg", "RSA",
+                  "-keysize", "2048", "-validity", "365",
+                  "-dname", "CN=AnvilDesk M8 Namespace Diagnostic")
+          apk = out / "m8-namespace-diagnostic-arm64.apk"
+          command(bt / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:android",
+                  "--key-pass", "pass:android", "--ks-key-alias", "m8diagnostic",
+                  "--out", apk, aligned)
+          command(bt / "zipalign", "-c", "-P", "16", "4", apk)
+          cert = command(bt / "apksigner", "verify", "--verbose", "--print-certs",
+                         apk, capture=True)
+          (out / "signer.txt").write_text(cert)
+          signer = re.search(r"Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]{64})", cert)
+          require(signer is not None, "signer digest missing")
+
+          badging = command(bt / "aapt", "dump", "badging", apk, capture=True)
+          xml = command(bt / "aapt", "dump", "xmltree", apk, "AndroidManifest.xml",
+                        capture=True)
+          permissions = command(bt / "aapt", "dump", "permissions", apk, capture=True)
+          (out / "badging.txt").write_text(badging)
+          (out / "manifest.txt").write_text(xml)
+          (out / "permissions.txt").write_text(permissions)
+          require(f"package: name='{package}'" in badging, "wrong APK package identity")
+          require("versionCode='3'" in badging and "versionName='0.3-r14'" in badging,
+                  "diagnostic version drift")
+          require("sdkVersion:'28'" in badging and "targetSdkVersion:'36'" in badging,
+                  "SDK contract drift")
+          require('E: instrumentation' in xml
+                  and f'android:name(0x01010003)="{runner}"' in xml
+                  and f'android:targetPackage(0x01010021)="{package}"' in xml,
+                  "unexpected instrumentation identity")
+          require(len(re.findall(r"^\s*E: instrumentation\b", xml, re.M)) == 1,
+                  "unexpected instrumentation count")
+          for attribute in ("testOnly", "debuggable", "extractNativeLibs"):
+              require(re.search(r"android:" + attribute + r"\([^)]*\)=\(type 0x12\)0xffffffff", xml),
+                      f"missing required true manifest attribute: {attribute}")
+          require(re.search(r"android:allowBackup\([^)]*\)=\(type 0x12\)0x0\b", xml),
+                  "backup must be disabled")
+          require(not re.search(r"^\s*E: (activity|activity-alias|service|receiver|provider|uses-permission(?:-sdk-23)?)\b",
+                                xml, re.M), "unexpected app component or permission")
+          require("uses-permission:" not in permissions, "unexpected APK permission")
+
+          expected_native = {"lib/arm64-v8a/" + n for n in native_names}
+          with zipfile.ZipFile(apk) as archive:
+              entries = archive.namelist()
+              require(len(entries) == len(set(entries)), "duplicate ZIP entry")
+              require(archive.testzip() is None, "APK ZIP integrity")
+              require({n for n in entries if n.startswith("lib/")} == expected_native,
+                      "unexpected native libraries/ABI")
+              require({n for n in entries if re.fullmatch(r"classes\d*\.dex", n)} == {"classes.dex"},
+                      "unexpected APK DEX set")
+              require(archive.read("classes.dex") == class_dex.read_bytes(), "DEX bytes changed")
+              for k, n in zip(("baseline", "carrier", "binding"), native_names):
+                  data = archive.read("lib/arm64-v8a/" + n)
+                  require(hashlib.sha256(data).hexdigest() == contract[k]["sha256"],
+                          "packaged ELF differs from statically audited binary")
+              require(not any("libXlorie" in n for n in entries), "production Xlorie leaked")
+          (out / "apk-entries.txt").write_text("\n".join(entries) + "\n")
+          result = {
+              "source_sha": head, "package": package, "instrumentation_runner": runner,
+              "apk_sha256": sha(apk), "signer_sha256": signer.group(1).lower(),
+              "manifest_sha256": sha(manifest), "java_source_sha256": sha(source),
+              "mapping_source_sha256": sha(mapping_source),
+              "mapping_test_source_sha256": sha(test_source),
+              "mapping_capture_format": "BASE64_UTF8_LF_SORTED_UNIQUE_ABSOLUTE_SO_OR_APK_PATHS_V1",
+              "mapping_max_paths_per_snapshot": 1024,
+              "mapping_max_utf8_bytes_per_snapshot": 65536,
+              "mapping_parser_controls": parser_controls,
+              "mapping_capture_device_executed": False,
+              "binding_symbols": contract["binding"]["zlib_symbols"],
+              "binding_mode": "binding",
+              "binding_approval": "M8_NAMESPACE_BINDING_DIAGNOSTIC_ONLY",
+              "binding_query_device_executed": False,
+              "libz_actual_relocation_provider_verified": False,
+              "ifunc_provider_resolution_review_required": True,
+              "runtime_provider_paths_verified": False,
+              "diagnostic_version_code": 3,
+              "diagnostic_dex_classes": expected_classes,
+              "carrier_contract_sha256": sha(contract_file),
+              "native_sha256": {n: contract[k]["sha256"]
+                                for k, n in zip(("baseline", "carrier", "binding"), native_names)},
+              "abi": "arm64-v8a", "min_sdk": 28, "target_sdk": 36,
+              "test_only": True, "standalone": True, "signature_verified": True,
+              "packaged_elf_byte_identity_verified": True,
+              "device_executed": False, "diagnostic_load_authorized": False,
+              "device_linker_namespace_verified": False,
+              "device_transitive_dependency_closure_verified": False,
+              "transitive_symbol_resolution_verified": False,
+              "real_xlorie_loaded": False, "real_xlorie_load_authorized": False,
+              "production_native_load_authorized": False,
+              "production_restart_authorized": False,
+          }
+          (out / "namespace-apk-contract.json").write_text(
+              json.dumps(result, indent=2, sort_keys=True) + "\n")
+          print("M8_D4F_R11_EXACT_CARRIER_BINDING=PASS")
+          print("M8_D4F_R11_STANDALONE_TEST_ONLY_PACKAGE=PASS")
+          print("M8_D4F_R14_NATIVE_APK_ENTRIES=3/3")
+          print("M8_D4F_R14_BINDING_APK_CONTRACT=PASS")
+          print("M8_D4F_R11_APK_SIGNATURE_ALIGNMENT=PASS")
+          print("M8_D4F_R11_ARTIFACT_SHA256=" + result["apk_sha256"])
+          print("M8_D4F_R11_APK_PACKAGE_GATE=PASS")
+          print("M8_D4F_R11_MAPPING_CAPTURE_DEVICE_EXECUTED=false")
+          print("M8_D4F_R11_RUNTIME_PROVIDER_PATHS_VERIFIED=false")
+          print("M8_D4F_R11_DEVICE_EXECUTED=false")
+          print("M8_D4F_R11_DIAGNOSTIC_LOAD_AUTHORIZED=false")
+          print("M8_D4F_R11_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false")
+          PY
+      - name: Retain isolated diagnostic APK and verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: m8-namespace-binding-diagnostic-apk-arm64
+          path: |
+            m8-namespace-apk-evidence/m8-namespace-diagnostic-arm64.apk
+            m8-namespace-apk-evidence/namespace-apk-contract.json
+            m8-namespace-apk-evidence/signer.txt
+            m8-namespace-apk-evidence/badging.txt
+            m8-namespace-apk-evidence/manifest.txt
+            m8-namespace-apk-evidence/permissions.txt
+            m8-namespace-apk-evidence/dexdump.txt
+            m8-namespace-apk-evidence/apk-entries.txt
+            m8-namespace-apk-evidence/mapping-parser-tests.txt
+            m8-namespace-carrier-evidence/namespace-carrier-contract.json
+            m8-namespace-carrier-evidence/binding-*
+          if-no-files-found: error
+          retention-days: 3

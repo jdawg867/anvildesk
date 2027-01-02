@@ -1,0 +1,84 @@
+name: M8 ART artifact read-only provenance acceptance
+
+on:
+  push:
+    branches: [feature/android-x11-display-input]
+    paths:
+      - 'app/build.gradle.kts'
+      - 'scripts/build-m8-art-registration-test-apks.sh'
+      - 'scripts/m8-android-art-registration-probe.cpp'
+      - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationTarget.java'
+      - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationDiagnostic.java'
+      - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationInstrumentedTest.java'
+      - '.github/workflows/m8-art-registration-apk-isolation.yml'
+      - 'scripts/verify-m8-art-registration-test-apks.sh'
+      - 'scripts/run-m8-art-registration-samsung-instrumentation.sh'
+      - 'scripts/select-m8-art-provenance-run.sh'
+      - 'scripts/test-m8-art-provenance-selector.sh'
+      - '.github/workflows/m8-art-artifact-provenance.yml'
+  pull_request:
+    paths:
+      - 'app/build.gradle.kts'
+      - 'scripts/build-m8-art-registration-test-apks.sh'
+      - 'scripts/m8-android-art-registration-probe.cpp'
+      - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationTarget.java'
+      - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationDiagnostic.java'
+      - 'app/src/androidTest/java/io/github/jdawg867/anvildesk/m8/M8ArtRegistrationInstrumentedTest.java'
+      - '.github/workflows/m8-art-registration-apk-isolation.yml'
+      - 'scripts/verify-m8-art-registration-test-apks.sh'
+      - 'scripts/run-m8-art-registration-samsung-instrumentation.sh'
+      - 'scripts/select-m8-art-provenance-run.sh'
+      - 'scripts/test-m8-art-provenance-selector.sh'
+      - '.github/workflows/m8-art-artifact-provenance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  read-only-artifact-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require pinned Android build-tools 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          "$SDKMANAGER" --install 'build-tools;36.0.0'
+      - name: Test fail-closed exact-revision selector
+        shell: bash
+        run: bash scripts/test-m8-art-provenance-selector.sh
+      - name: Select and verify fresh exact-revision test APK artifact read-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/verify-m8-art-registration-test-apks.sh
+          bash -n scripts/select-m8-art-provenance-run.sh
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          run_id="$(bash scripts/select-m8-art-provenance-run.sh "$EXPECTED_HEAD" "$GITHUB_EVENT_NAME")"
+          args=("$run_id" "$EXPECTED_HEAD")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            args+=(--ci-push)
+          fi
+          bash scripts/verify-m8-art-registration-test-apks.sh "${args[@]}" \
+            | tee /tmp/m8-art-read-only-verification.txt
+          grep -Fx 'M8_ART_DIAGNOSTIC_ARTIFACT_PREFLIGHT=PASS' \
+            /tmp/m8-art-read-only-verification.txt
+          grep -Fx 'M8_ART_DIAGNOSTIC_ARCHIVE_SHA256=PASS' \
+            /tmp/m8-art-read-only-verification.txt
+          grep -Fx 'M8_ART_DIAGNOSTIC_DEVICE_EXECUTED=false' \
+            /tmp/m8-art-read-only-verification.txt
+          grep -Fx 'M8_NATIVE_LOAD_AUTHORIZED=false' \
+            /tmp/m8-art-read-only-verification.txt

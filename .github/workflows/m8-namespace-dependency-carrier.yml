@@ -307,7 +307,7 @@ jobs:
           manifest.write_text(
               '<?xml version="1.0" encoding="utf-8"?>\n'
               '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
-              f'    package="{package}" android:versionCode="1" android:versionName="0.1-r8">\n'
+              f'    package="{package}" android:versionCode="2" android:versionName="0.2-r11">\n'
               '    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>\n'
               '    <application android:label="AnvilDesk M8 namespace diagnostic"\n'
               '        android:testOnly="true" android:debuggable="true"\n'
@@ -346,23 +346,18 @@ jobs:
                   start();
               }
 
-              private static TreeSet<String> mappings(String name) throws IOException {
-                  TreeSet<String> found = new TreeSet<>();
-                  String soname = "lib" + name + ".so";
+              private static TreeSet<String> snapshot() throws IOException {
                   try (BufferedReader reader = new BufferedReader(
                            new FileReader("/proc/self/maps"))) {
-                      String line;
-                      while ((line = reader.readLine()) != null) {
-                          int slash = line.indexOf('/');
-                          if (slash < 0) continue;
-                          String path = line.substring(slash);
-                          if (path.endsWith("/" + soname) ||
-                              path.endsWith("/" + soname + " (deleted)")) {
-                              found.add(path);
-                          }
-                      }
+                      return NamespaceMappingSnapshot.read(reader);
                   }
-                  return found;
+              }
+
+              private static void putSnapshot(Bundle result, String phase,
+                                              TreeSet<String> paths) throws IOException {
+                  result.putString("M8_NAMESPACE_MAPS_" + phase + "_B64",
+                                   NamespaceMappingSnapshot.encode(paths));
+                  result.putInt("M8_NAMESPACE_MAPS_" + phase + "_COUNT", paths.size());
               }
 
               @Override public void onStart() {
@@ -390,7 +385,13 @@ jobs:
                   String selected = "baseline".equals(mode) ? BASELINE : CARRIER;
                   String other = BASELINE.equals(selected) ? CARRIER : BASELINE;
                   try {
-                      if (!mappings(BASELINE).isEmpty() || !mappings(CARRIER).isEmpty()) {
+                      NamespaceMappingSnapshot.encode(new TreeSet<String>());
+                      TreeSet<String> before = snapshot();
+                      result.putString("M8_NAMESPACE_MAPS_FORMAT",
+                                       NamespaceMappingSnapshot.FORMAT);
+                      putSnapshot(result, "BEFORE", before);
+                      if (!NamespaceMappingSnapshot.matching(before, BASELINE).isEmpty()
+                              || !NamespaceMappingSnapshot.matching(before, CARRIER).isEmpty()) {
                           result.putString("M8_NAMESPACE_RESULT", "PRELOADED_DENIED");
                           finish(Activity.RESULT_CANCELED, result);
                           return;
@@ -398,13 +399,18 @@ jobs:
                       result.putString("M8_NAMESPACE_PRELOAD_CHECK", "PASS");
                       result.putString("M8_NAMESPACE_DEVICE_LOAD_ATTEMPTED", "true");
                       System.loadLibrary(selected);
-                      TreeSet<String> loaded = mappings(selected);
-                      if (loaded.size() != 1 || !mappings(other).isEmpty()) {
+                      TreeSet<String> after = snapshot();
+                      putSnapshot(result, "AFTER", after);
+                      TreeSet<String> loaded = NamespaceMappingSnapshot.matching(after, selected);
+                      if (loaded.size() != 1
+                              || !loaded.first().endsWith("/lib" + selected + ".so")
+                              || !NamespaceMappingSnapshot.matching(after, other).isEmpty()) {
                           result.putString("M8_NAMESPACE_RESULT", "MAP_REVIEW_REQUIRED");
                           finish(Activity.RESULT_CANCELED, result);
                           return;
                       }
                       result.putString("M8_NAMESPACE_SELECTED_MAPPING", loaded.first());
+                      result.putString("M8_NAMESPACE_MAPS_CAPTURE", "PASS");
                       result.putString("M8_NAMESPACE_RESULT", "LOAD_RETURNED");
                       finish(Activity.RESULT_OK, result);
                   } catch (IOException | RuntimeException | UnsatisfiedLinkError error) {
@@ -417,8 +423,174 @@ jobs:
           }
           ''')
 
+          # This helper uses only Java I/O and collection operations. The evidence
+          # is an observation of mapped file paths, not a linker namespace graph.
+          mapping_source = work / "NamespaceMappingSnapshot.java"
+          mapping_source.write_text(r'''
+          package io.github.jdawg867.anvildesk.m8namespacediag;
+
+          import java.io.BufferedReader;
+          import java.io.IOException;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Base64;
+          import java.util.TreeSet;
+
+          final class NamespaceMappingSnapshot {
+              static final String FORMAT =
+                  "BASE64_UTF8_LF_SORTED_UNIQUE_ABSOLUTE_SO_OR_APK_PATHS_V1";
+              static final int MAX_PATHS = 1024;
+              static final int MAX_UTF8_BYTES = 65536;
+
+              private NamespaceMappingSnapshot() {}
+
+              static TreeSet<String> read(BufferedReader reader) throws IOException {
+                  TreeSet<String> paths = new TreeSet<>();
+                  int bytes = 0;
+                  String line;
+                  while ((line = reader.readLine()) != null) {
+                      String[] fields = line.split("\\s+", 6);
+                      if (fields.length < 5
+                              || !fields[0].matches("[0-9a-fA-F]+-[0-9a-fA-F]+")
+                              || !fields[1].matches("[r-][w-][x-][ps]")
+                              || !fields[2].matches("[0-9a-fA-F]+")
+                              || !fields[3].matches("[0-9a-fA-F]+:[0-9a-fA-F]+")
+                              || !fields[4].matches("[0-9]+")) {
+                          throw new IOException("Malformed process maps row");
+                      }
+                      if (fields.length != 6 || fields[4].matches("0+")) continue;
+                      String path = fields[5];
+                      if (!path.startsWith("/")) continue;
+                      if (!(path.endsWith(".so") || path.endsWith(".so (deleted)")
+                              || path.endsWith(".apk") || path.endsWith(".apk (deleted)"))) {
+                          continue;
+                      }
+                      if (paths.add(path)) {
+                          bytes += path.getBytes(StandardCharsets.UTF_8).length + 1;
+                          if (paths.size() > MAX_PATHS || bytes > MAX_UTF8_BYTES) {
+                              throw new IOException("Process mapping evidence exceeds bound");
+                          }
+                      }
+                  }
+                  return paths;
+              }
+
+              static TreeSet<String> matching(TreeSet<String> paths, String name) {
+                  TreeSet<String> found = new TreeSet<>();
+                  String suffix = "/lib" + name + ".so";
+                  for (String path : paths) {
+                      if (path.endsWith(suffix) || path.endsWith(suffix + " (deleted)")) {
+                          found.add(path);
+                      }
+                  }
+                  return found;
+              }
+
+              static String encode(TreeSet<String> paths) throws IOException {
+                  byte[] data = String.join("\n", paths).getBytes(StandardCharsets.UTF_8);
+                  if (paths.size() > MAX_PATHS || data.length > MAX_UTF8_BYTES) {
+                      throw new IOException("Process mapping encoding exceeds bound");
+                  }
+                  return Base64.getEncoder().encodeToString(data);
+              }
+          }
+          ''')
+
+          # Host-side parser tests; no device, native library load, or Android
+          # Instrumentation instance is involved. Test classes are not packaged.
+          test_source = work / "NamespaceMappingSnapshotTest.java"
+          test_source.write_text(r'''
+          package io.github.jdawg867.anvildesk.m8namespacediag;
+
+          import java.io.BufferedReader;
+          import java.io.IOException;
+          import java.io.StringReader;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Base64;
+          import java.util.TreeSet;
+
+          public final class NamespaceMappingSnapshotTest {
+              private static void check(String name, boolean value) {
+                  if (!value) throw new AssertionError(name);
+                  System.out.println("M8_D4F_R11_MAPPING_CONTROL_" + name + "=PASS");
+              }
+
+              private static String row(String path) {
+                  return "1234-5678 r-xp 00000000 fd:00 123 " + path + "\n";
+              }
+
+              private static TreeSet<String> parse(String text) throws IOException {
+                  return NamespaceMappingSnapshot.read(
+                      new BufferedReader(new StringReader(text)));
+              }
+
+              private static boolean rejects(String text) {
+                  try {
+                      parse(text);
+                      return false;
+                  } catch (IOException expected) {
+                      return true;
+                  }
+              }
+
+              public static void main(String[] args) throws IOException {
+                  String system = "/system/lib64/libsample.so";
+                  String apex = "/apex/test/lib64/libsample.so";
+                  String apk = "/data/app/test/base.apk";
+                  String embedded = apk + "!/lib/arm64/libembedded.so";
+                  String spaced = "/vendor/lib64/lib with space.so";
+                  String deleted = "/system/lib64/libgone.so (deleted)";
+                  TreeSet<String> paths = parse(row(system) + row(system)
+                      + row(apex) + row(apk) + row(embedded) + row(spaced) + row(deleted)
+                      + "1234-5678 rw-p 00000000 00:00 0 [anon:dalvik]\n"
+                      + "1234-5678 rw-p 00000000 00:00 0 /fake/libzero.so\n"
+                      + "1234-5678 rw-p 00000000 00:00 0\n"
+                      + row("/system/framework/boot.art"));
+                  check("DEDUPLICATION_FILTER", paths.size() == 6 && paths.contains(system));
+                  check("DISTINCT_PROVIDER_PATHS",
+                        NamespaceMappingSnapshot.matching(paths, "sample").size() == 2);
+                  check("APK_AND_EMBEDDED", paths.contains(apk) && paths.contains(embedded));
+                  check("SPACES", paths.contains(spaced));
+                  check("DELETED", paths.contains(deleted)
+                        && NamespaceMappingSnapshot.matching(paths, "gone").size() == 1);
+                  check("EMPTY", parse("").isEmpty());
+                  check("MALFORMED", rejects("not a maps row\n"));
+                  StringBuilder count = new StringBuilder();
+                  for (int i = 0; i <= NamespaceMappingSnapshot.MAX_PATHS; i++) {
+                      count.append(row("/system/lib64/lib" + i + ".so"));
+                  }
+                  check("COUNT_BOUND", rejects(count.toString()));
+                  StringBuilder huge = new StringBuilder("/system/lib64/");
+                  for (int i = 0; i < NamespaceMappingSnapshot.MAX_UTF8_BYTES; i++) {
+                      huge.append("a");
+                  }
+                  huge.append(".so");
+                  check("BYTE_BOUND", rejects(row(huge.toString())));
+                  String encoded = NamespaceMappingSnapshot.encode(paths);
+                  check("ENCODING", !encoded.contains("\n")
+                        && new String(Base64.getDecoder().decode(encoded),
+                                      StandardCharsets.UTF_8).equals(String.join("\n", paths)));
+                  System.out.println("M8_D4F_R11_MAPPING_PARSER_CONTROLS=10/10");
+              }
+          }
+          ''')
+          test_classes = work / "test-classes"
+          test_classes.mkdir()
+          command("javac", "--release", "8", "-d", test_classes,
+                  mapping_source, test_source)
+          parser_report = command("java", "-cp", test_classes,
+                                  package + ".NamespaceMappingSnapshotTest", capture=True)
+          print(parser_report, end="")
+          (out / "mapping-parser-tests.txt").write_text(parser_report)
+          parser_controls = re.findall(r"^M8_D4F_R11_MAPPING_CONTROL_([A-Z_]+)=PASS$",
+                                       parser_report, re.M)
+          require(set(parser_controls) == {
+              "DEDUPLICATION_FILTER", "DISTINCT_PROVIDER_PATHS", "APK_AND_EMBEDDED",
+              "SPACES", "DELETED", "EMPTY", "MALFORMED", "COUNT_BOUND",
+              "BYTE_BOUND", "ENCODING",
+          } and len(parser_controls) == 10, "mapping parser controls incomplete")
+
           command("javac", "--release", "8", "-classpath", android_jar,
-                  "-d", classes, source)
+                  "-d", classes, source, mapping_source)
           jar = work / "diagnostic-classes.jar"
           command("jar", "cf", jar, "-C", classes, ".")
           command(bt / "d8", "--min-api", "28", "--lib", android_jar,
@@ -429,8 +601,12 @@ jobs:
                   "unexpected multidex")
           descriptors = command(bt / "dexdump", "-f", class_dex, capture=True)
           (out / "dexdump.txt").write_text(descriptors)
-          require(re.findall(r"Class descriptor\s*:\s*'([^']+)'", descriptors)
-                  == ["L" + runner.replace(".", "/") + ";"], "unexpected DEX classes")
+          expected_classes = sorted([
+              "L" + runner.replace(".", "/") + ";",
+              "L" + package.replace(".", "/") + "/NamespaceMappingSnapshot;",
+          ])
+          require(sorted(re.findall(r"Class descriptor\s*:\s*'([^']+)'", descriptors))
+                  == expected_classes, "unexpected DEX classes")
 
           unsigned = work / "unsigned.apk"
           command(bt / "aapt2", "link", "-I", android_jar,
@@ -466,6 +642,8 @@ jobs:
           (out / "manifest.txt").write_text(xml)
           (out / "permissions.txt").write_text(permissions)
           require(f"package: name='{package}'" in badging, "wrong APK package identity")
+          require("versionCode='2'" in badging and "versionName='0.2-r11'" in badging,
+                  "diagnostic version drift")
           require("sdkVersion:'28'" in badging and "targetSdkVersion:'36'" in badging,
                   "SDK contract drift")
           require('E: instrumentation' in xml
@@ -503,6 +681,16 @@ jobs:
               "source_sha": head, "package": package, "instrumentation_runner": runner,
               "apk_sha256": sha(apk), "signer_sha256": signer.group(1).lower(),
               "manifest_sha256": sha(manifest), "java_source_sha256": sha(source),
+              "mapping_source_sha256": sha(mapping_source),
+              "mapping_test_source_sha256": sha(test_source),
+              "mapping_capture_format": "BASE64_UTF8_LF_SORTED_UNIQUE_ABSOLUTE_SO_OR_APK_PATHS_V1",
+              "mapping_max_paths_per_snapshot": 1024,
+              "mapping_max_utf8_bytes_per_snapshot": 65536,
+              "mapping_parser_controls": parser_controls,
+              "mapping_capture_device_executed": False,
+              "runtime_provider_paths_verified": False,
+              "diagnostic_version_code": 2,
+              "diagnostic_dex_classes": expected_classes,
               "carrier_contract_sha256": sha(contract_file),
               "native_sha256": {n: contract[k]["sha256"]
                                 for k, n in zip(("baseline", "carrier"), native_names)},
@@ -519,20 +707,22 @@ jobs:
           }
           (out / "namespace-apk-contract.json").write_text(
               json.dumps(result, indent=2, sort_keys=True) + "\n")
-          print("M8_D4F_R8_EXACT_CARRIER_BINDING=PASS")
-          print("M8_D4F_R8_STANDALONE_TEST_ONLY_PACKAGE=PASS")
-          print("M8_D4F_R8_NATIVE_APK_ENTRIES=2/2")
-          print("M8_D4F_R8_APK_SIGNATURE_ALIGNMENT=PASS")
-          print("M8_D4F_R8_ARTIFACT_SHA256=" + result["apk_sha256"])
-          print("M8_D4F_R8_APK_PACKAGE_GATE=PASS")
-          print("M8_D4F_R8_DEVICE_EXECUTED=false")
-          print("M8_D4F_R8_DIAGNOSTIC_LOAD_AUTHORIZED=false")
-          print("M8_D4F_R8_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false")
+          print("M8_D4F_R11_EXACT_CARRIER_BINDING=PASS")
+          print("M8_D4F_R11_STANDALONE_TEST_ONLY_PACKAGE=PASS")
+          print("M8_D4F_R11_NATIVE_APK_ENTRIES=2/2")
+          print("M8_D4F_R11_APK_SIGNATURE_ALIGNMENT=PASS")
+          print("M8_D4F_R11_ARTIFACT_SHA256=" + result["apk_sha256"])
+          print("M8_D4F_R11_APK_PACKAGE_GATE=PASS")
+          print("M8_D4F_R11_MAPPING_CAPTURE_DEVICE_EXECUTED=false")
+          print("M8_D4F_R11_RUNTIME_PROVIDER_PATHS_VERIFIED=false")
+          print("M8_D4F_R11_DEVICE_EXECUTED=false")
+          print("M8_D4F_R11_DIAGNOSTIC_LOAD_AUTHORIZED=false")
+          print("M8_D4F_R11_PRODUCTION_NATIVE_LOAD_AUTHORIZED=false")
           PY
       - name: Retain isolated diagnostic APK and verification reports
         uses: actions/upload-artifact@v4
         with:
-          name: m8-namespace-diagnostic-apk-arm64
+          name: m8-namespace-mapping-diagnostic-apk-arm64
           path: |
             m8-namespace-apk-evidence/m8-namespace-diagnostic-arm64.apk
             m8-namespace-apk-evidence/namespace-apk-contract.json
@@ -542,6 +732,7 @@ jobs:
             m8-namespace-apk-evidence/permissions.txt
             m8-namespace-apk-evidence/dexdump.txt
             m8-namespace-apk-evidence/apk-entries.txt
+            m8-namespace-apk-evidence/mapping-parser-tests.txt
             m8-namespace-carrier-evidence/namespace-carrier-contract.json
           if-no-files-found: error
           retention-days: 3
